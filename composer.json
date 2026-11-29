@@ -4,10 +4,11 @@
     "type": "library",
     "license": "MIT",
     "require": {
-        "php": "^8.4",
         "componenta/arrayable": "^1.0",
+        "componenta/clock": "dev-refactor/monotonic-standalone-clock-2026-11-29",
         "componenta/config": "^3.0.0",
         "componenta/http": "^1.0",
+        "php": "^8.4",
         "psr/container": "^2.0"
     },
     "autoload": {
@@ -42,5 +43,11 @@
             "pestphp/pest-plugin": true
         }
     },
-    "minimum-stability": "stable"
+    "minimum-stability": "stable",
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/componenta/clock.git"
+        }
+    ]
 }
