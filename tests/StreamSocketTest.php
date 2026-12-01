@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Componenta\WebSocket\Socket\SocketReadStatus;
 use Componenta\WebSocket\Socket\SocketWriteStatus;
 use Componenta\WebSocket\Socket\StreamSocket;
+use Componenta\WebSocket\Tests\Support\LoopbackSocketPair;
 
 /** Test stream whose wrapper refuses nonblocking mode. */
 final class BlockingOnlyWebSocketTestStream
@@ -22,14 +23,20 @@ final class FailingWebSocketTestStream
     public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool { return true; }
     public function stream_set_option(int $option, int $arg1, ?int $arg2): bool { return true; }
     public function stream_eof(): bool { return false; }
-    public function stream_read(int $count): false { return false; }
+    public function stream_read(int $count): string|false
+    {
+        $source = is_resource($this->context)
+            ? (stream_context_get_options($this->context)['wsfailuretest']['source'] ?? null)
+            : null;
+
+        return $source === null ? false : fread($source, $count);
+    }
     public function stream_write(string $bytes): false { return false; }
 }
 
 describe('Stream socket lifecycle', function () {
     it('keeps closed sockets terminal and reports typed read and write outcomes', function () {
-        $resources = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        expect($resources)->not->toBeFalse();
+        $resources = LoopbackSocketPair::open();
         $socket = new StreamSocket($resources[0], 'local');
         $id = $socket->id;
 
@@ -48,13 +55,13 @@ describe('Stream socket lifecycle', function () {
     });
 
     it('reads and writes an open stream without changing the status contract', function () {
-        $resources = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        expect($resources)->not->toBeFalse();
+        $resources = LoopbackSocketPair::open();
         $socket = new StreamSocket($resources[0], 'local');
 
         try {
             expect($socket->read(8192)->status)->toBe(SocketReadStatus::EMPTY);
             fwrite($resources[1], 'hello');
+            LoopbackSocketPair::waitUntilReadable($resources[0]);
             $read = $socket->read(8192);
 
             expect($read->status)->toBe(SocketReadStatus::DATA)
@@ -139,8 +146,7 @@ describe('Stream socket lifecycle', function () {
     })->with(['connection stream' => false, 'listener stream' => true]);
 
     it('does not allow cloning live socket resource owners', function () {
-        $resources = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        expect($resources)->not->toBeFalse();
+        $resources = LoopbackSocketPair::open();
         $socket = new StreamSocket($resources[0], 'local');
         $resource = stream_socket_server('tcp://127.0.0.1:0');
         expect($resource)->not->toBeFalse();
@@ -160,16 +166,18 @@ describe('Stream socket lifecycle', function () {
     });
 
     it('distinguishes an empty nonblocking read from a peer closing its stream', function () {
-        $resources = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        expect($resources)->not->toBeFalse();
+        $resources = LoopbackSocketPair::open();
         $socket = new StreamSocket($resources[0], 'local');
         try {
             expect($socket->read(1)->status)->toBe(SocketReadStatus::EMPTY)
                 ->and($socket->write('')->writtenBytes)->toBe(0);
             fwrite($resources[1], 'end');
             fclose($resources[1]);
-            expect($socket->read(16)->bytes)->toBe('end')
-                ->and($socket->read(16)->status)->toBe(SocketReadStatus::CLOSED)
+            LoopbackSocketPair::waitUntilReadable($resources[0]);
+            expect($socket->read(16)->bytes)->toBe('end');
+
+            LoopbackSocketPair::waitUntilReadable($resources[0]);
+            expect($socket->read(16)->status)->toBe(SocketReadStatus::CLOSED)
                 ->and($socket->eof)->toBeTrue();
         } finally {
             if (is_resource($resources[1])) {
@@ -180,18 +188,51 @@ describe('Stream socket lifecycle', function () {
     });
 
     it('reports a bind failure without closing a different listening socket', function () {
-        $resource = stream_socket_server('tcp://127.0.0.1:0');
-        expect($resource)->not->toBeFalse();
-        $address = stream_socket_get_name($resource, false);
-        expect($address)->toBeString();
-        $port = (int) substr(strrchr($address, ':'), 1);
+        if (PHP_OS_FAMILY === 'Windows' && !defined('SO_EXCLUSIVEADDRUSE')) {
+            $this->markTestSkipped('An exclusively reserved TCP port requires the sockets extension on Windows.');
+        }
+
+        $resource = null;
+        $nativeSocket = null;
+        $client = null;
+        $accepted = null;
         try {
+            if (PHP_OS_FAMILY === 'Windows') {
+                // Ordinary PHP stream listeners can share a Windows TCP endpoint.
+                $nativeSocket = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+                expect($nativeSocket)->toBeInstanceOf(\Socket::class);
+                expect(socket_set_option($nativeSocket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1))->toBeTrue();
+                expect(socket_bind($nativeSocket, '127.0.0.1', 0))->toBeTrue();
+                expect(socket_listen($nativeSocket))->toBeTrue();
+                $resource = socket_export_stream($nativeSocket);
+            } else {
+                $resource = stream_socket_server('tcp://127.0.0.1:0');
+            }
+
+            expect(is_resource($resource))->toBeTrue();
+            $address = stream_socket_get_name($resource, false);
+            expect($address)->toBeString();
+            $port = (int) substr(strrchr($address, ':'), 1);
+
             $factory = new Componenta\WebSocket\Socket\StreamSocketListenerFactory();
             expect(fn () => $factory->listen(new Componenta\WebSocket\Config\WebSocketOptions(port: $port)))
-                ->toThrow(RuntimeException::class);
-            expect(is_resource($resource))->toBeTrue();
+                ->toThrow(RuntimeException::class, 'Unable to start WebSocket server');
+
+            $client = stream_socket_client("tcp://{$address}", $errno, $error, 2);
+            expect(is_resource($client))->toBeTrue();
+            $accepted = stream_socket_accept($resource, 2);
+            expect(is_resource($accepted))->toBeTrue();
         } finally {
-            fclose($resource);
+            foreach ([$accepted, $client] as $stream) {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
+            if (is_resource($resource)) {
+                fclose($resource);
+            } elseif ($nativeSocket instanceof \Socket) {
+                socket_close($nativeSocket);
+            }
         }
     });
 
@@ -224,8 +265,7 @@ describe('Stream socket lifecycle', function () {
     });
 
     it('reports real socket backpressure without blocking the writer', function () {
-        $resources = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        expect($resources)->not->toBeFalse();
+        $resources = LoopbackSocketPair::open();
         $socket = new StreamSocket($resources[0], 'local');
         stream_set_blocking($resources[1], false);
         try {
@@ -246,18 +286,18 @@ describe('Stream socket lifecycle', function () {
             }
             expect($blocked)->toBeTrue()->and($sent)->toBeGreaterThan(0);
             $drained = 0;
-            for ($i = 0; $i < 2048 && $drained < $sent; $i++) {
-                $bytes = fread($resources[1], 65_536);
-                expect(is_string($bytes))->toBeTrue();
-                if ($bytes === '') {
-                    break;
-                }
-                expect($bytes)->toBe(str_repeat('x', strlen($bytes)));
+            while ($drained < $sent) {
+                LoopbackSocketPair::waitUntilReadable($resources[1]);
+                $bytes = fread($resources[1], min(65_536, $sent - $drained));
+                expect($bytes)->toBeString()->not->toBe('')
+                    ->and($bytes)->toBe(str_repeat('x', strlen($bytes)));
                 $drained += strlen($bytes);
             }
             expect($drained)->toBe($sent)
-                ->and($socket->write('resume')->writtenBytes)->toBe(6)
-                ->and(fread($resources[1], 6))->toBe('resume');
+                ->and($socket->write('resume')->writtenBytes)->toBe(6);
+
+            LoopbackSocketPair::waitUntilReadable($resources[1]);
+            expect(fread($resources[1], 6))->toBe('resume');
         } finally {
             $socket->close();
             fclose($resources[1]);
@@ -286,34 +326,51 @@ describe('Stream socket lifecycle', function () {
 
 
     it('returns a typed write error for a broken pipe with a caller notice handler installed', function () {
-        $resources = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        expect($resources)->not->toBeFalse();
+        $resources = LoopbackSocketPair::open();
         $socket = new StreamSocket($resources[0], 'local');
-        fclose($resources[1]);
 
-        set_error_handler(static function (int $level, string $message): never {
-            throw new ErrorException($message, 0, $level);
-        }, E_NOTICE | E_WARNING | E_USER_WARNING);
         try {
-            $result = $socket->write('hello');
-            expect($result->status)->toBe(SocketWriteStatus::ERROR)
-                ->and($result->writtenBytes)->toBe(0)
-                ->and($result->reason)->not->toBeNull();
-            expect(fn () => trigger_error('caller warning handler', E_USER_WARNING))
-                ->toThrow(ErrorException::class, 'caller warning handler');
+            // Closing the peer with unread data causes a TCP reset.
+            expect($socket->write('unread')->writtenBytes)->toBe(6);
+            LoopbackSocketPair::waitUntilReadable($resources[1]);
+            fclose($resources[1]);
+            LoopbackSocketPair::waitUntilReadable($resources[0]);
+
+            set_error_handler(static function (int $level, string $message): never {
+                throw new ErrorException($message, 0, $level);
+            }, E_NOTICE | E_WARNING | E_USER_WARNING);
+            try {
+                $result = $socket->write('hello');
+                expect($result->status)->toBe(SocketWriteStatus::ERROR)
+                    ->and($result->writtenBytes)->toBe(0)
+                    ->and($result->reason)->not->toBeNull();
+                expect(fn () => trigger_error('caller warning handler', E_USER_WARNING))
+                    ->toThrow(ErrorException::class, 'caller warning handler');
+            } finally {
+                restore_error_handler();
+            }
         } finally {
-            restore_error_handler();
             $socket->close();
+            if (is_resource($resources[1])) {
+                fclose($resources[1]);
+            }
         }
     });
 
     it('returns a typed read error when the native stream emits a notice', function () {
         $path = tempnam(sys_get_temp_dir(), 'ws-read-error-');
         expect($path)->toBeString();
-        $resource = null;
-        $socket = null;
+        $scheme = 'wsfailuretest';
+        expect(stream_wrapper_register($scheme, FailingWebSocketTestStream::class))->toBeTrue();
+        $file = $resource = $socket = null;
         try {
-            $resource = fopen($path, 'wb');
+            $file = fopen($path, 'wb');
+            expect(is_resource($file))->toBeTrue();
+
+            // A Windows file stream refuses nonblocking mode. Issue the same
+            // native read from inside a wrapper that can be used by StreamSocket.
+            $context = stream_context_create([$scheme => ['source' => $file]]);
+            $resource = fopen($scheme . '://resource', 'r+', context: $context);
             expect(is_resource($resource))->toBeTrue();
             $socket = new StreamSocket($resource, 'local');
             set_error_handler(static function (int $level, string $message): never {
@@ -334,6 +391,10 @@ describe('Stream socket lifecycle', function () {
             if (is_resource($resource)) {
                 fclose($resource);
             }
+            if (is_resource($file)) {
+                fclose($file);
+            }
+            stream_wrapper_unregister($scheme);
             unlink($path);
         }
     });

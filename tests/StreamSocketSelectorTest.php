@@ -11,6 +11,7 @@ use Componenta\WebSocket\Socket\SocketWriteStatus;
 use Componenta\WebSocket\Socket\StreamSocketInterface;
 use Componenta\WebSocket\Socket\StreamSocketListenerInterface;
 use Componenta\WebSocket\Socket\StreamSocketSelector;
+use Componenta\WebSocket\Tests\Support\LoopbackSocketPair;
 use Componenta\WebSocket\Transport\Server;
 
 final class ContractBackedStreamSocket implements StreamSocketInterface
@@ -137,8 +138,7 @@ describe('WebSocket stream socket selector', function () {
     });
 
     it('rejects a closed stream before registration', function () {
-        $resources = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        expect($resources)->not->toBeFalse();
+        $resources = LoopbackSocketPair::open();
         $socket = new ContractBackedStreamSocket($resources[0], 'local');
         $socket->close();
         try {
