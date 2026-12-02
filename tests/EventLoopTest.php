@@ -364,6 +364,99 @@ describe('WebSocket event loop', function () {
     });
 
 
+    it('keeps new time and timers outside the ready snapshot', function () {
+        $clock = new class implements MonotonicClockInterface {
+            public float $now = 0.0;
+            public function nowMilliseconds(): float { return $this->now; }
+        };
+        $loop = new SelectEventLoop(new EventLoopTestSelector(), $clock, 0);
+        $events = [];
+        $polls = 0;
+        $watcher = $loop->onReadable(new EventLoopTestSocket('poll'), static function () use ($loop, &$polls): void {
+            if (++$polls === 2) {
+                $loop->stop();
+            }
+        });
+        $loop->delay(30, static function () use (&$events): void {
+            $events[] = 'previously waiting';
+        });
+        $loop->delay(9, static function () use ($loop, $clock, &$events): void {
+            $events[] = 'registered first among ready';
+            $clock->now = 40.0;
+            $loop->delay(1, static function () use (&$events): void {
+                $events[] = 'added by timer';
+            });
+            $clock->now = 41.0;
+            $loop->defer(static function () use (&$events): void {
+                $events[] = 'next pass';
+            });
+        });
+        $loop->delay(5, static function () use (&$events): void {
+            $events[] = 'registered second among ready';
+        });
+        $clock->now = 10.0;
+
+        try {
+            $loop->run();
+
+            expect($events)->toBe([
+                'registered first among ready',
+                'registered second among ready',
+                'next pass',
+                'previously waiting',
+                'added by timer',
+            ])->and($polls)->toBe(2);
+        } finally {
+            $watcher->cancel();
+        }
+    });
+
+    it('releases cancelled ready timer captures and preserves pending work across interruption', function (bool $throws) {
+        $loop = new SelectEventLoop(new EventLoopTestSelector(), new EventLoopTestClock(), 0);
+        $interruptedState = new stdClass();
+        $cancelledState = new stdClass();
+        $interruptedReference = WeakReference::create($interruptedState);
+        $cancelledReference = WeakReference::create($cancelledState);
+        $failure = new RuntimeException('Timer callback failed.');
+        $cancelled = null;
+        $first = $loop->delay(1, static function () use ($loop, $interruptedState, &$cancelled, $throws, $failure): void {
+            $cancelled->cancel();
+            if ($throws) {
+                throw $failure;
+            }
+            $loop->stop();
+        });
+        $cancelled = $loop->delay(1, static function () use ($cancelledState): void {
+            throw new LogicException('Cancelled timer invoked.');
+        });
+        $pendingRan = false;
+        $pending = $loop->delay(1, static function () use ($loop, &$pendingRan): void {
+            $pendingRan = true;
+            $loop->stop();
+        });
+        unset($interruptedState, $cancelledState);
+
+        $caught = null;
+        try {
+            $loop->run();
+        } catch (RuntimeException $error) {
+            $caught = $error;
+        }
+
+        expect($caught)->toBe($throws ? $failure : null)
+            ->and($first->enabled)->toBeFalse()
+            ->and($cancelled->enabled)->toBeFalse()
+            ->and($interruptedReference->get())->toBeNull()
+            ->and($cancelledReference->get())->toBeNull()
+            ->and($pending->enabled)->toBeTrue()
+            ->and($pendingRan)->toBeFalse();
+
+        $loop->run();
+
+        expect($pendingRan)->toBeTrue()
+            ->and($pending->enabled)->toBeFalse();
+    })->with(['stop' => [false], 'exception' => [true]]);
+
     it('prevents copying live registrations and the loop that owns them', function () {
         $loop = new SelectEventLoop(new EventLoopTestSelector(), new EventLoopTestClock(), 0);
         $calls = [];

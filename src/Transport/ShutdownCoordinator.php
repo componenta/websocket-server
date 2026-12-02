@@ -76,9 +76,10 @@ final readonly class ShutdownCoordinator
             }
 
             if (!$progress && $state->activeCount() > 0) {
-                $remainingUsec = (int) (($deadline - $this->clock->nowMilliseconds()) * 1000);
-                if ($remainingUsec > 0) {
-                    usleep(min(1000, $remainingUsec));
+                $remainingMs = $deadline - $this->clock->nowMilliseconds();
+                $waitUsec = (int) (max(0.0, min(1.0, $remainingMs)) * 1000);
+                if ($waitUsec > 0) {
+                    usleep($waitUsec);
                 }
             }
         }

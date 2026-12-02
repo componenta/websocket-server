@@ -29,11 +29,7 @@ final class SelectEventLoop implements EventLoopInterface
     /** @var array<int|string, SocketInterface> */
     private array $writeTargets = [];
 
-    /** @var array<int|string, LoopTimer> */
-    private array $timers = [];
-
-    // Null means empty or invalidated; recompute only after removing an earliest timer.
-    private ?float $nextDueAtMs = null;
+    private readonly TimerQueue $timers;
 
     /** @var list<callable(): void> */
     private array $deferred = [];
@@ -46,7 +42,9 @@ final class SelectEventLoop implements EventLoopInterface
         private readonly SocketSelectorInterface $selector,
         private readonly MonotonicClockInterface $clock,
         private readonly int $idleTimeoutUsec = 200_000,
-    ) {}
+    ) {
+        $this->timers = new TimerQueue();
+    }
 
     public function onReadable(SocketInterface|SocketListenerInterface $socket, callable $callback): LoopWatcherInterface
     {
@@ -114,16 +112,10 @@ final class SelectEventLoop implements EventLoopInterface
             $this->clock->nowMilliseconds() + $milliseconds,
             $callback,
             function (LoopTimer $timer): void {
-                unset($this->timers[$timer->id]);
-                if ($this->nextDueAtMs === $timer->dueAtMs) {
-                    $this->nextDueAtMs = null;
-                }
+                $this->timers->remove($timer);
             },
         );
-        if ($this->timers === [] || ($this->nextDueAtMs !== null && $timer->dueAtMs < $this->nextDueAtMs)) {
-            $this->nextDueAtMs = $timer->dueAtMs;
-        }
-        $this->timers[$id] = $timer;
+        $this->timers->add($timer);
 
         return $timer;
     }
@@ -214,18 +206,9 @@ final class SelectEventLoop implements EventLoopInterface
 
     private function runDueTimers(): void
     {
-        $now = $this->clock->nowMilliseconds();
-        $dueAt = $this->earliestDeadline();
-        if ($dueAt === null || $dueAt > $now) {
-            return;
-        }
-
-        foreach ($this->timers as $timer) {
-            if (!$timer->enabled || $timer->dueAtMs > $now) {
-                continue;
-            }
-
-            $timer->invoke();
+        $ready = $this->timers->readyIds($this->clock->nowMilliseconds());
+        foreach ($ready as $id) {
+            $this->timers->get($id)?->invoke();
 
             if (!$this->running) {
                 break;
@@ -236,7 +219,7 @@ final class SelectEventLoop implements EventLoopInterface
     private function hasWork(): bool
     {
         return $this->deferred !== []
-            || $this->timers !== []
+            || !$this->timers->isEmpty()
             || $this->listenerTargets !== []
             || $this->readTargets !== []
             || $this->writeTargets !== [];
@@ -248,12 +231,12 @@ final class SelectEventLoop implements EventLoopInterface
             return 0;
         }
 
-        if ($this->timers === []) {
+        if ($this->timers->isEmpty()) {
             return $this->idleTimeoutUsec;
         }
 
         $now = $this->clock->nowMilliseconds();
-        $dueAt = $this->earliestDeadline();
+        $dueAt = $this->timers->nextDeadline();
 
         if ($dueAt === null) {
             return $this->idleTimeoutUsec;
@@ -267,21 +250,6 @@ final class SelectEventLoop implements EventLoopInterface
         }
 
         return (int) max(0.0, $timerTimeoutUsec);
-    }
-
-    private function earliestDeadline(): ?float
-    {
-        if ($this->nextDueAtMs !== null || $this->timers === []) {
-            return $this->nextDueAtMs;
-        }
-
-        foreach ($this->timers as $timer) {
-            $this->nextDueAtMs = $this->nextDueAtMs === null
-                ? $timer->dueAtMs
-                : min($this->nextDueAtMs, $timer->dueAtMs);
-        }
-
-        return $this->nextDueAtMs;
     }
 
     private function dispatchSelection(SocketSelectionInterface $selection): void
