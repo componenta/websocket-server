@@ -11,15 +11,16 @@ use Componenta\WebSocket\Socket\SocketSelection;
 use Componenta\WebSocket\Socket\SocketSelectorInterface;
 use Componenta\WebSocket\Socket\SocketWriteResult;
 use Componenta\WebSocket\Socket\SocketWriteStatus;
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Clock\ManualMonotonicClock;
 
 final class EventLoopTestClock implements MonotonicClockInterface
 {
     private int $tick = 0;
 
-    public function nowMilliseconds(): float
+    public function nowNanoseconds(): int|float
     {
-        return (float) $this->tick++;
+        return ((float) $this->tick++) * 1_000_000;
     }
 }
 
@@ -88,6 +89,59 @@ final class EventLoopTestSelector implements SocketSelectorInterface
 }
 
 describe('WebSocket event loop', function () {
+    it('schedules a whole-millisecond delay from a fractional reading of the shared clock', function () {
+        $clock = new ManualMonotonicClock(1_250_000);
+        $selector = new class($clock) implements SocketSelectorInterface {
+            public array $timeouts = [];
+            public function __construct(private readonly ManualMonotonicClock $clock) {}
+            public function assertSelectable(SocketInterface|SocketListenerInterface $target): void {}
+            public function select(iterable $listeners, iterable $read, iterable $write, int $timeoutUsec): SocketSelection
+            {
+                if ($this->timeouts !== []) {
+                    throw new RuntimeException('Expected the timer to become due after the first poll.');
+                }
+                $this->timeouts[] = $timeoutUsec;
+                $this->clock->advance($timeoutUsec * 1_000);
+
+                return new SocketSelection([], [], []);
+            }
+        };
+        $loop = new SelectEventLoop($selector, $clock, 100_000);
+        $watcher = $loop->onReadable(new EventLoopTestSocket('idle'), static function (): void {});
+        $firedAt = null;
+        $loop->delay(1, function () use ($clock, $loop, &$firedAt): void {
+            $firedAt = $clock->nowNanoseconds();
+            $loop->stop();
+        });
+        $clock->advance(750_000);
+
+        try {
+            $loop->run();
+            expect($selector->timeouts)->toBe([250])->and($firedAt)->toBe(2_250_000);
+        } finally {
+            $watcher->cancel();
+        }
+    });
+
+    it('propagates failure to read the shared clock when scheduling', function () {
+        $error = new RuntimeException('Monotonic clock unavailable.');
+        $clock = new class($error) implements MonotonicClockInterface {
+            public function __construct(private readonly RuntimeException $error) {}
+            public function nowNanoseconds(): int|float
+            {
+                throw $this->error;
+            }
+        };
+        $loop = new SelectEventLoop(new EventLoopTestSelector(), $clock);
+
+        try {
+            $loop->delay(1, static function (): void {});
+            throw new RuntimeException('Expected the original clock failure.');
+        } catch (RuntimeException $failure) {
+            expect($failure)->toBe($error);
+        }
+    });
+
     it('dispatches readable listener, readable socket, and writable socket watchers', function () {
         $loop = new SelectEventLoop(new EventLoopTestSelector(), new EventLoopTestClock());
         $listener = new EventLoopTestListener('listener');
@@ -275,7 +329,7 @@ describe('WebSocket event loop', function () {
     it('recalculates timer deadlines after cancelling the earliest and scheduling new timers', function () {
         $clock = new class implements MonotonicClockInterface {
             public float $now = 0.0;
-            public function nowMilliseconds(): float { return $this->now; }
+            public function nowNanoseconds(): int|float { return ($this->now) * 1_000_000; }
         };
         $selector = new class($clock) implements SocketSelectorInterface {
             public array $timeouts = [];
@@ -322,7 +376,7 @@ describe('WebSocket event loop', function () {
     it('keeps due callbacks in registration order and handles cancellation during dispatch', function () {
         $clock = new class implements MonotonicClockInterface {
             public float $now = 0.0;
-            public function nowMilliseconds(): float { return $this->now; }
+            public function nowNanoseconds(): int|float { return ($this->now) * 1_000_000; }
         };
         $selector = new class implements SocketSelectorInterface {
             public function assertSelectable(SocketInterface|SocketListenerInterface $target): void {}
@@ -367,7 +421,7 @@ describe('WebSocket event loop', function () {
     it('keeps new time and timers outside the ready snapshot', function () {
         $clock = new class implements MonotonicClockInterface {
             public float $now = 0.0;
-            public function nowMilliseconds(): float { return $this->now; }
+            public function nowNanoseconds(): int|float { return ($this->now) * 1_000_000; }
         };
         $loop = new SelectEventLoop(new EventLoopTestSelector(), $clock, 0);
         $events = [];
@@ -485,7 +539,7 @@ describe('WebSocket event loop', function () {
 
     it('caps a far future timer wait before converting milliseconds to integer microseconds', function () {
         $clock = new class implements MonotonicClockInterface {
-            public function nowMilliseconds(): float { return 0.0; }
+            public function nowNanoseconds(): int|float { return 0.0; }
         };
         $selector = new class implements SocketSelectorInterface {
             public array $timeouts = [];

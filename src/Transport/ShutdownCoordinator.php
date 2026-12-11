@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\WebSocket\Transport;
 
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Protocol\Message;
 use Componenta\WebSocket\Socket\SocketReadStatus;
@@ -20,7 +20,7 @@ final readonly class ShutdownCoordinator
      */
     public function drain(ServerRunState $state, int $timeoutMs, \Closure $close, \Closure $report): void
     {
-        $deadline = $this->clock->nowMilliseconds() + $timeoutMs;
+        $deadline = ($this->clock->nowNanoseconds() / 1_000_000) + $timeoutMs;
 
         foreach ($state->active() as $session) {
             $connection = $session->connection;
@@ -35,10 +35,10 @@ final readonly class ShutdownCoordinator
             }
         }
 
-        while ($state->activeCount() > 0 && $this->clock->nowMilliseconds() < $deadline) {
+        while ($state->activeCount() > 0 && ($this->clock->nowNanoseconds() / 1_000_000) < $deadline) {
             $progress = false;
             foreach ($state->active() as $session) {
-                if ($this->clock->nowMilliseconds() >= $deadline) {
+                if (($this->clock->nowNanoseconds() / 1_000_000) >= $deadline) {
                     break;
                 }
 
@@ -76,7 +76,7 @@ final readonly class ShutdownCoordinator
             }
 
             if (!$progress && $state->activeCount() > 0) {
-                $remainingMs = $deadline - $this->clock->nowMilliseconds();
+                $remainingMs = $deadline - ($this->clock->nowNanoseconds() / 1_000_000);
                 $waitUsec = (int) (max(0.0, min(1.0, $remainingMs)) * 1000);
                 if ($waitUsec > 0) {
                     usleep($waitUsec);

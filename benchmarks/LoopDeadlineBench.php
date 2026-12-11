@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Componenta\WebSocket\Benchmarks;
 
 use Componenta\WebSocket\Benchmarks\Support\CountingSocket;
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Loop\SelectEventLoop;
 use Componenta\WebSocket\Socket\SocketInterface;
 use Componenta\WebSocket\Socket\SocketListenerInterface;
@@ -27,7 +27,7 @@ final class LoopDeadlineBench
     public function setUp(): void
     {
         $clock = new class implements MonotonicClockInterface {
-            public function nowMilliseconds(): float { return 0.0; }
+            public function nowNanoseconds(): int|float { return 0.0; }
         };
         $selector = new class implements SocketSelectorInterface {
             public function assertSelectable(SocketInterface|SocketListenerInterface $target): void {}

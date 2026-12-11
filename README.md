@@ -114,7 +114,7 @@ The default `ALLOWED_ORIGINS` permits any origin for compatibility. For browser-
 - `HandshakeInterface`
 - `ConnectionFactoryInterface`
 - `EventLoopInterface`
-- `MonotonicClockInterface`
+- `Componenta\Clock\MonotonicClockInterface`
 - `SocketListenerFactoryInterface`
 - `SocketSelectorInterface`
 - `WebSocketApplicationResolverInterface`
@@ -130,7 +130,7 @@ Custom runtime adapters need to implement the following contracts:
 
 | Contract | Migration |
 |---|---|
-| `MonotonicClockInterface` | Return monotonic elapsed milliseconds from `nowMilliseconds(): float`. The default adapter converts readings from the nanosecond clock in `componenta/clock:^2.0` to milliseconds. |
+| `Componenta\Clock\MonotonicClockInterface` | Supply monotonic nanoseconds through `nowNanoseconds(): int\|float`. WebSocket options and event-loop delays remain in milliseconds. |
 | `TransportConnectionInterface` | Provide the stable restricted `application` handle, `setWriteNotifier()`, `readyToClose`, `failProtocol()`, `awaitingPong` and `pingSent`. Replace `appendBytes()` with `receiveBytes(string $bytes, Closure $onMessage): void`; dispatch messages synchronously in wire order before processing later frames. Notify the runtime when the queue becomes nonempty or closing begins. |
 | `PendingConnectionInterface` | Use `append(string $bytes)` and `expired(float $nowMs, int $timeoutMs)`; the former activity timestamps and redundant remote address are no longer exposed. |
 | `ConnectionFactoryInterface` | Accept optional shared `BufferBudget` instances for outgoing and incoming bytes; enforce reservations until the bytes are sent, consumed or discarded. Message assemblers must be dedicated to a connection and report retained payload bytes via `bufferedBytes`. |

@@ -28,12 +28,12 @@ use Componenta\WebSocket\Application\Error\WebSocketErrorContextInterface;
 use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Config\WebSocketOptionsInterface;
 use Componenta\WebSocket\Transport\WebSocketServerInterface;
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Connection\Connection;
 
 final readonly class ServerSoakClock implements MonotonicClockInterface
 {
-    public function nowMilliseconds(): float
+    public function nowNanoseconds(): int|float
     {
         return 0.0;
     }

@@ -15,7 +15,7 @@ use Componenta\WebSocket\Connection\PendingConnectionFactoryInterface;
 use Componenta\WebSocket\Connection\TransportConnectionInterface;
 use Componenta\WebSocket\Exception\ProtocolException;
 use Componenta\WebSocket\Loop\EventLoopInterface;
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Protocol\Handshake\HandshakeInterface;
@@ -138,7 +138,7 @@ final class Server implements WebSocketServerInterface
 
         $connection = $session->connection;
         try {
-            if ($connection->expired($this->clock->nowMilliseconds(), $this->options->pendingHandshakeTimeoutMs)) {
+            if ($connection->expired(($this->clock->nowNanoseconds() / 1_000_000), $this->options->pendingHandshakeTimeoutMs)) {
                 $this->discardPending($state, $session);
                 return;
             }
@@ -180,7 +180,7 @@ final class Server implements WebSocketServerInterface
 
         $connection = $session->connection;
         try {
-            if ($connection->expired($this->clock->nowMilliseconds(), $this->options->pendingHandshakeTimeoutMs)) {
+            if ($connection->expired(($this->clock->nowNanoseconds() / 1_000_000), $this->options->pendingHandshakeTimeoutMs)) {
                 $this->discardPending($state, $session);
                 return;
             }
@@ -226,7 +226,7 @@ final class Server implements WebSocketServerInterface
                 outgoingBudget: $state->outgoingBudget,
                 incomingBudget: $state->incomingBudget,
             );
-            $session = new ActiveSession($connection, $this->clock->nowMilliseconds());
+            $session = new ActiveSession($connection, ($this->clock->nowNanoseconds() / 1_000_000));
             $this->cancelWatchers($state, $pending->watchers);
             $state->activate($pending, $session);
 
@@ -288,7 +288,7 @@ final class Server implements WebSocketServerInterface
             return;
         }
 
-        $session->recordActivity($this->clock->nowMilliseconds());
+        $session->recordActivity(($this->clock->nowNanoseconds() / 1_000_000));
         try {
             $session->receiveBytes($read->bytes, function (Message $message) use ($state, $session): void {
                 $this->deliverMessage($state, $session, $message);
@@ -451,7 +451,7 @@ final class Server implements WebSocketServerInterface
             if (!$connection->flush()) {
                 throw new \RuntimeException('Unable to write to socket.');
             }
-            $session->afterFlush($this->clock->nowMilliseconds());
+            $session->afterFlush(($this->clock->nowNanoseconds() / 1_000_000));
             if (!$connection->needsWrite) {
                 $session->watchers->cancelWrite();
             }
@@ -491,7 +491,7 @@ final class Server implements WebSocketServerInterface
 
     private function checkLifecycle(ServerRunState $state): void
     {
-        $now = $this->clock->nowMilliseconds();
+        $now = ($this->clock->nowNanoseconds() / 1_000_000);
 
         foreach ($state->active() as $session) {
             if (!$this->running) {

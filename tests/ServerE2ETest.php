@@ -100,7 +100,7 @@ use Componenta\WebSocket\Application\Error\WebSocketErrorContextInterface;
 use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Config\WebSocketOptionsInterface;
 use Componenta\WebSocket\Transport\WebSocketServerInterface;
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Connection\Connection;
 use Componenta\WebSocket\Protocol\Frame;
 
@@ -122,9 +122,9 @@ final readonly class E2EReadyListenerFactory implements SocketListenerFactoryInt
 
 final readonly class E2EClock implements MonotonicClockInterface
 {
-    public function nowMilliseconds(): float
+    public function nowNanoseconds(): int|float
     {
-        return hrtime(true) / 1_000_000;
+        return hrtime(true);
     }
 }
 

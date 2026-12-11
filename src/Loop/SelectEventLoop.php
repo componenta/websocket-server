@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Componenta\WebSocket\Loop;
 
+use Componenta\Clock\MonotonicClockInterface;
+
 use Componenta\WebSocket\Socket\SocketInterface;
 use Componenta\WebSocket\Socket\SocketListenerInterface;
 use Componenta\WebSocket\Socket\SocketSelectionInterface;
@@ -109,7 +111,7 @@ final class SelectEventLoop implements EventLoopInterface
         $id = $this->nextId++;
         $timer = new LoopTimer(
             $id,
-            $this->clock->nowMilliseconds() + $milliseconds,
+            ($this->clock->nowNanoseconds() / 1_000_000) + $milliseconds,
             $callback,
             function (LoopTimer $timer): void {
                 $this->timers->remove($timer);
@@ -206,7 +208,7 @@ final class SelectEventLoop implements EventLoopInterface
 
     private function runDueTimers(): void
     {
-        $ready = $this->timers->readyIds($this->clock->nowMilliseconds());
+        $ready = $this->timers->readyIds(($this->clock->nowNanoseconds() / 1_000_000));
         foreach ($ready as $id) {
             $this->timers->get($id)?->invoke();
 
@@ -235,7 +237,7 @@ final class SelectEventLoop implements EventLoopInterface
             return $this->idleTimeoutUsec;
         }
 
-        $now = $this->clock->nowMilliseconds();
+        $now = ($this->clock->nowNanoseconds() / 1_000_000);
         $dueAt = $this->timers->nextDeadline();
 
         if ($dueAt === null) {

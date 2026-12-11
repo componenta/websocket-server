@@ -32,7 +32,7 @@ use Componenta\WebSocket\Application\Error\WebSocketErrorPhase;
 use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Config\WebSocketOptionsInterface;
 use Componenta\WebSocket\Transport\WebSocketServerInterface;
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Connection\Connection;
 
 final class ServerBackpressureClock implements MonotonicClockInterface
@@ -43,9 +43,9 @@ final class ServerBackpressureClock implements MonotonicClockInterface
         private readonly float $stepMs = 0.1,
     ) {}
 
-    public function nowMilliseconds(): float
+    public function nowNanoseconds(): int|float
     {
-        return $this->tick++ * $this->stepMs;
+        return ($this->tick++ * $this->stepMs) * 1_000_000;
     }
 }
 

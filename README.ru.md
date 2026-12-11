@@ -114,7 +114,7 @@ $app = new RoutedWebSocketApplication(
 - `HandshakeInterface`
 - `ConnectionFactoryInterface`
 - `EventLoopInterface`
-- `MonotonicClockInterface`
+- `Componenta\Clock\MonotonicClockInterface`
 - `SocketListenerFactoryInterface`
 - `SocketSelectorInterface`
 - `WebSocketApplicationResolverInterface`
@@ -130,7 +130,7 @@ $app = new RoutedWebSocketApplication(
 
 | Контракт | Миграция |
 |---|---|
-| `MonotonicClockInterface` | Возвращайте монотонное время в миллисекундах из `nowMilliseconds(): float`. Стандартный адаптер переводит показания наносекундных часов из `componenta/clock:^2.0` в миллисекунды. |
+| `Componenta\Clock\MonotonicClockInterface` | Возвращает монотонное время в наносекундах через `nowNanoseconds(): int\|float`. Настройки WebSocket и задержки таймеров задаются в миллисекундах. |
 | `TransportConnectionInterface` | Предоставьте стабильный ограниченный объект `application`, `setWriteNotifier()`, `readyToClose`, `failProtocol()`, `awaitingPong` и `pingSent`. Замените `appendBytes()` на `receiveBytes(string $bytes, Closure $onMessage): void`: вызывайте обработчик сообщения синхронно, до обработки следующих кадров. Уведомляйте среду выполнения при появлении данных в пустой очереди или начале закрытия. |
 | `PendingConnectionInterface` | Используйте `append(string $bytes)` и `expired(float $nowMs, int $timeoutMs)`; прежние отметки активности и дублирующий адрес удалены из контракта. |
 | `ConnectionFactoryInterface` | Принимайте необязательные общие объекты `BufferBudget` для исходящих и входящих данных; освобождайте резерв при отправке, обработке или удалении данных. Сборщик сообщений должен принадлежать одному соединению и сообщать размер накопленных фрагментов через `bufferedBytes`. |

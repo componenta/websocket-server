@@ -9,7 +9,7 @@ use Componenta\WebSocket\Benchmarks\Support\CountingSocket;
 use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Connection\Connection;
 use Componenta\WebSocket\Connection\PendingConnection;
-use Componenta\WebSocket\Loop\MonotonicClock;
+use Componenta\Clock\MonotonicClock;
 use Componenta\WebSocket\Loop\SelectEventLoop;
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\Handshake\Handshake;

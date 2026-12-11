@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\WebSocket\Connection;
 
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Socket\SocketInterface;
 
 final readonly class PendingConnectionFactory implements PendingConnectionFactoryInterface
@@ -15,6 +15,6 @@ final readonly class PendingConnectionFactory implements PendingConnectionFactor
 
     public function create(SocketInterface $socket): PendingConnectionInterface
     {
-        return new PendingConnection($socket, $this->clock->nowMilliseconds());
+        return new PendingConnection($socket, ($this->clock->nowNanoseconds() / 1_000_000));
     }
 }

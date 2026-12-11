@@ -11,7 +11,7 @@ use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Connection\ConnectionFactory;
 use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
-use Componenta\WebSocket\Loop\MonotonicClock;
+use Componenta\Clock\MonotonicClock;
 use Componenta\WebSocket\Loop\SelectEventLoop;
 use Componenta\WebSocket\Protocol\FrameCodec;
 use Componenta\WebSocket\Protocol\Handshake\Handshake;

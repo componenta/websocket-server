@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Componenta\WebSocket;
 
+use Componenta\Clock\MonotonicClock;
+use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Config\Config;
+use Componenta\Config\ConfigProvider as BaseConfigProvider;
 use Componenta\WebSocket\Application\ConnectionRegistryInterface;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactory;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactoryInterface;
@@ -37,10 +41,6 @@ use Componenta\WebSocket\Socket\StreamSocketListenerFactory;
 use Componenta\WebSocket\Socket\StreamSocketSelector;
 use Componenta\WebSocket\Transport\Server;
 use Componenta\WebSocket\Transport\WebSocketServerInterface;
-use Componenta\Config\Config;
-use Componenta\Config\ConfigProvider as BaseConfigProvider;
-use Componenta\WebSocket\Loop\MonotonicClock;
-use Componenta\WebSocket\Loop\MonotonicClockInterface;
 use Psr\Container\ContainerInterface;
 
 class ConfigProvider extends BaseConfigProvider
