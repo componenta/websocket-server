@@ -6,6 +6,7 @@ use Componenta\Config\Config;
 use Componenta\Config\ConfigKey;
 use Componenta\Config\ContainerValue;
 use Componenta\Config\Environment;
+use Componenta\Config\Exception\InvalidContainerValueException;
 use Componenta\WebSocket\Application\ConnectionRegistryInterface;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactory;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactoryInterface;
@@ -19,6 +20,7 @@ use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Config\WebSocketOptionsInterface;
 use Componenta\WebSocket\Loop\EventLoopInterface;
 use Componenta\WebSocket\Loop\SelectEventLoop;
+use Componenta\WebSocket\Protocol\Handshake\Handshake;
 use Componenta\WebSocket\Transport\Server;
 use Componenta\WebSocket\Transport\WebSocketServerInterface;
 use Psr\Container\ContainerInterface;
@@ -42,6 +44,16 @@ describe('WebSocket config provider', function () {
         $factories = (new WebSocketConfigProvider())()[ConfigKey::DEPENDENCIES][ConfigKey::FACTORIES];
 
         expect($factories[WebSocketOptions::class]($container)->port)->toBe(9123);
+    });
+
+    it('rejects invalid options at the handshake factory boundary', function (): void {
+        $services = $this->createStub(ContainerInterface::class);
+        $services->method('get')->willReturn(new stdClass());
+        $container = new ContainerValue($services, new Config([], new Environment([])));
+        $factories = (new WebSocketConfigProvider())()[ConfigKey::DEPENDENCIES][ConfigKey::FACTORIES];
+
+        expect(fn () => $factories[Handshake::class]($container))
+            ->toThrow(InvalidContainerValueException::class, WebSocketOptionsInterface::class);
     });
 
     it('registers WebSocket contracts in the WebSocket provider', function () {

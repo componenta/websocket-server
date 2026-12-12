@@ -107,6 +107,8 @@ $app = new RoutedWebSocketApplication(
 
 ## Что регистрирует пакет
 
+Фабрики провайдера принимают `Componenta\Config\ContainerValue` из Config 4.1. Они получают зависимости через `service()` и читают настройки из конфигурации. Для выбора приложения по идентификатору сохраняется обращение к контейнеру PSR-11, включая привязки маршрутизаторов и вызываемых значений.
+
 `Componenta\WebSocket\ConfigProvider` регистрирует стандартные реализации для:
 
 - `WebSocketServerInterface`

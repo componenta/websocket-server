@@ -50,48 +50,48 @@ class ConfigProvider extends BaseConfigProvider
             WebSocketOptions::class => static fn(ContainerValue $container): WebSocketOptions
                 => WebSocketOptions::fromConfig($container->config),
             Handshake::class => static fn(ContainerValue $container): Handshake
-                => new Handshake($container->get(WebSocketOptionsInterface::class)),
+                => new Handshake($container->service(WebSocketOptionsInterface::class)),
             ConnectionFactory::class => static fn(ContainerValue $container): ConnectionFactory
                 => new ConnectionFactory(
-                    $container->get(FrameCodecInterface::class),
-                    $container->get(WebSocketOptionsInterface::class),
-                    $container->get(MessageAssemblerFactoryInterface::class),
+                    $container->service(FrameCodecInterface::class),
+                    $container->service(WebSocketOptionsInterface::class),
+                    $container->service(MessageAssemblerFactoryInterface::class),
                 ),
             PendingConnectionFactory::class => static fn(ContainerValue $container): PendingConnectionFactory
                 => new PendingConnectionFactory(
-                    $container->get(MonotonicClockInterface::class),
+                    $container->service(MonotonicClockInterface::class),
                 ),
             SelectEventLoop::class => static fn(ContainerValue $container): SelectEventLoop
                 => new SelectEventLoop(
-                    $container->get(SocketSelectorInterface::class),
-                    $container->get(MonotonicClockInterface::class),
-                    $container->get(WebSocketOptionsInterface::class)->selectTimeoutUsec,
+                    $container->service(SocketSelectorInterface::class),
+                    $container->service(MonotonicClockInterface::class),
+                    $container->service(WebSocketOptionsInterface::class)->selectTimeoutUsec,
                 ),
             Server::class => static fn(ContainerValue $container): Server
                 => new Server(
-                    $container->get(WebSocketOptionsInterface::class),
-                    $container->get(SocketListenerFactoryInterface::class),
-                    $container->get(EventLoopInterface::class),
-                    $container->get(HandshakeInterface::class),
-                    $container->get(ConnectionFactoryInterface::class),
-                    $container->get(PendingConnectionFactoryInterface::class),
-                    $container->get(WebSocketApplicationInvokerInterface::class),
-                    $container->get(WebSocketErrorContextFactoryInterface::class),
-                    $container->get(MonotonicClockInterface::class),
+                    $container->service(WebSocketOptionsInterface::class),
+                    $container->service(SocketListenerFactoryInterface::class),
+                    $container->service(EventLoopInterface::class),
+                    $container->service(HandshakeInterface::class),
+                    $container->service(ConnectionFactoryInterface::class),
+                    $container->service(PendingConnectionFactoryInterface::class),
+                    $container->service(WebSocketApplicationInvokerInterface::class),
+                    $container->service(WebSocketErrorContextFactoryInterface::class),
+                    $container->service(MonotonicClockInterface::class),
                 ),
             WebSocketApplicationFactory::class => static fn(ContainerValue $container): WebSocketApplicationFactory
                 => new WebSocketApplicationFactory(
-                    $container->get(ConnectionRegistryInterface::class),
+                    $container->service(ConnectionRegistryInterface::class),
                 ),
             WebSocketApplicationResolver::class => static fn(ContainerValue $container): WebSocketApplicationResolver
                 => new WebSocketApplicationResolver(
                     $container->container,
-                    $container->get(WebSocketApplicationFactoryInterface::class),
+                    $container->service(WebSocketApplicationFactoryInterface::class),
                 ),
             WebSocketApplicationInterface::class => static fn(ContainerValue $container): WebSocketApplicationInterface
                 => $container
-                    ->get(WebSocketApplicationFactoryInterface::class)
-                    ->fromRouter($container->get(MessageRouterInterface::class)),
+                    ->service(WebSocketApplicationFactoryInterface::class)
+                    ->fromRouter($container->service(MessageRouterInterface::class)),
         ];
     }
 
