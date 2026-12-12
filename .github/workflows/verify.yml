@@ -26,6 +26,9 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer validate --strict
+      - uses: componenta/skeleton/.github/actions/source-packages@2a2a36d876f9ab1857c748f225901165f48e9fde
+        with:
+          packages: config
       - run: composer install --no-interaction --prefer-dist
       - run: find src tests benchmarks -type f -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: vendor/bin/pest

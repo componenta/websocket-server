@@ -37,6 +37,9 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: composer:v2
+      - uses: componenta/skeleton/.github/actions/source-packages@2a2a36d876f9ab1857c748f225901165f48e9fde
+        with:
+          packages: config
       - run: composer install --no-interaction --prefer-dist
       - run: python3 tests/Mutation/run.py --report="$RUNNER_TEMP/mutation.json"
       - uses: actions/upload-artifact@v4

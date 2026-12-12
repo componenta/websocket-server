@@ -35,6 +35,9 @@ jobs:
           php-version: '8.4'
           coverage: xdebug
           tools: composer:v2
+      - uses: componenta/skeleton/.github/actions/source-packages@2a2a36d876f9ab1857c748f225901165f48e9fde
+        with:
+          packages: config
       - run: composer install --no-interaction --prefer-dist
       - name: Measure in-process source line coverage
         env:

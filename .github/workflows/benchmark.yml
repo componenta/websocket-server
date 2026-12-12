@@ -39,6 +39,9 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: composer:v2
+      - uses: componenta/skeleton/.github/actions/source-packages@2a2a36d876f9ab1857c748f225901165f48e9fde
+        with:
+          packages: config
       - name: Install shared dependencies
         env:
           CHECKPOINT: ${{ github.event_name == 'workflow_dispatch' && inputs.checkpoint || '66b4dec0b93c5420a52aa72c098aad57e6e4b899' }}
