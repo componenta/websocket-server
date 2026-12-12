@@ -107,6 +107,8 @@ The default `ALLOWED_ORIGINS` permits any origin for compatibility. For browser-
 
 ## Registered Services
 
+The provider factories accept `Componenta\Config\ContainerValue` from Config 4.1. Options use its configuration directly. The application resolver uses the underlying PSR-11 container for service IDs, including callable and router bindings.
+
 `Componenta\WebSocket\ConfigProvider` registers defaults for:
 
 - `WebSocketServerInterface`
