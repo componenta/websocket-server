@@ -26,10 +26,10 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: composer validate --strict
-      - uses: componenta/skeleton/.github/actions/source-packages@2c0aa0e7f18ed503844073c6c363c11c7b0056c8
+      - uses: componenta/skeleton/.github/actions/source-packages@846742991dd8994be7b95d45e2b9f6adfda6afa0
         with:
           packages: config
-          package-commit: dec6acd617214cdf23e7d06ca4d276aadc8b4ee8
+          package-commit: 418d258f1038bb929bf3643d8fb2a329ab51c0a3
       - run: composer install --no-interaction --prefer-dist
       - run: find src tests benchmarks -type f -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: vendor/bin/pest
