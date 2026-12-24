@@ -130,7 +130,7 @@
   {
     "id": "origin-reference",
     "file": "Config/WebSocketOptions.php",
-    "original": "$this->allowedOrigins = $origins;",
+    "original": "$this->allowedOrigins = self::copyOrigins($allowedOrigins);",
     "replacement": "$this->allowedOrigins = $allowedOrigins;",
     "test": "HandshakeTest.php",
     "filter": "keeps the validated origin allowlist independent of caller PHP references"
@@ -162,7 +162,7 @@
   {
     "id": "nonblocking-client-stream",
     "file": "Socket/StreamSocket.php",
-    "original": "if (!stream_set_blocking($this->resource, false)) {",
+    "original": "if (!stream_set_blocking($resource, false)) {",
     "replacement": "if (false) {",
     "test": "StreamSocketTest.php",
     "filter": "rejects stream resources that refuse nonblocking mode"
@@ -170,7 +170,7 @@
   {
     "id": "nonblocking-listener-stream",
     "file": "Socket/StreamSocketListener.php",
-    "original": "if (!stream_set_blocking($this->resource, false)) {",
+    "original": "if (!stream_set_blocking($resource, false)) {",
     "replacement": "if (false) {",
     "test": "StreamSocketTest.php",
     "filter": "rejects stream resources that refuse nonblocking mode"
@@ -194,7 +194,7 @@
   {
     "id": "native-read-notice",
     "file": "Socket/StreamSocket.php",
-    "original": "// Native I/O failures may emit E_NOTICE or E_WARNING before returning\n        // false. Keep those failures in the typed result contract.\n        static $ignoreNativeDiagnostic = static fn (int $level, string $message): bool => true;\n        set_error_handler($ignoreNativeDiagnostic, E_NOTICE | E_WARNING);\n        try {\n            $bytes = fread($this->resource, $maxBytes);\n        } finally {\n            restore_error_handler();\n        }",
+    "original": "set_error_handler(self::$ignoreNativeDiagnostic ??= static fn (): bool => true, E_NOTICE | E_WARNING);\n        try {\n            $bytes = fread($this->resource, $maxBytes);\n        } finally {\n            restore_error_handler();\n        }",
     "replacement": "$bytes = @fread($this->resource, $maxBytes);",
     "test": "StreamSocketTest.php",
     "filter": "returns a typed read error when the native stream emits a notice"
@@ -202,7 +202,7 @@
   {
     "id": "native-write-notice",
     "file": "Socket/StreamSocket.php",
-    "original": "static $ignoreNativeDiagnostic = static fn (int $level, string $message): bool => true;\n        set_error_handler($ignoreNativeDiagnostic, E_NOTICE | E_WARNING);\n        try {\n            $written = fwrite($this->resource, $bytes);\n        } finally {\n            restore_error_handler();\n        }",
+    "original": "set_error_handler(self::$ignoreNativeDiagnostic ??= static fn (): bool => true, E_NOTICE | E_WARNING);\n        try {\n            $written = fwrite($this->resource, $bytes);\n        } finally {\n            restore_error_handler();\n        }",
     "replacement": "$written = @fwrite($this->resource, $bytes);",
     "test": "StreamSocketTest.php",
     "filter": "returns a typed write error for a broken pipe with a caller notice handler installed"
@@ -234,8 +234,8 @@
   {
     "id": "invoker-connected-isolation",
     "file": "Transport/Server.php",
-    "original": "try {\n            $completed = $this->applications->connected($state->application, $connection->application);\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }\n        if (!$completed && !$connection->closing) {",
-    "replacement": "if (!$this->applications->connected($state->application, $connection->application) && !$connection->closing) {",
+    "original": "try {\n            $completed = $this->applications->connected($state->application, $connection->application);\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }\n        if (!$completed && $this->closeAfterFailedInvocation($state, $session)) {",
+    "replacement": "if (!$this->applications->connected($state->application, $connection->application) && $this->closeAfterFailedInvocation($state, $session)) {",
     "test": "ServerTest.php",
     "filter": "isolates an exception from a custom application invoker and reports the application phase"
   },
