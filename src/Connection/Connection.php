@@ -165,7 +165,7 @@ final class Connection implements TransportConnectionInterface
                 && ($frame = $this->codec->decode($this->buffer, true, $this->maxPayloadSize)) !== null
             ) {
                 $message = $this->handleFrame($frame);
-                if ($this->peerCloseReceived) {
+                if ($frame->opcode === Opcode::CLOSE) {
                     $this->resetIncoming();
                 }
                 $this->syncIncomingReservation();
@@ -309,7 +309,7 @@ final class Connection implements TransportConnectionInterface
         };
     }
 
-    private function handlePingFrame(Frame $frame): ?Message
+    private function handlePingFrame(Frame $frame): null
     {
         $result = $this->queue(new Frame(Opcode::PONG, $frame->payload));
 
@@ -320,7 +320,7 @@ final class Connection implements TransportConnectionInterface
         return null;
     }
 
-    private function handlePongFrame(Frame $frame): ?Message
+    private function handlePongFrame(Frame $frame): null
     {
         $this->receivedPongs++;
 
@@ -331,7 +331,7 @@ final class Connection implements TransportConnectionInterface
         return null;
     }
 
-    private function handleCloseFrame(Frame $frame): ?Message
+    private function handleCloseFrame(Frame $frame): null
     {
         $peerClose = $this->parseCloseInfo($frame->payload);
         $this->peerCloseReceived = true;
@@ -427,7 +427,7 @@ final class Connection implements TransportConnectionInterface
             throw new ProtocolException('WebSocket close frame payload is invalid.');
         }
 
-        $code = unpack('n', substr($payload, 0, 2))[1];
+        $code = (ord($payload[0]) << 8) | ord($payload[1]);
         $reason = substr($payload, 2);
 
         if (!$this->isValidCloseCode($code)) {

@@ -15,7 +15,7 @@ final readonly class WebSocketOptions implements WebSocketOptionsInterface
     public array $allowedOrigins;
 
     /**
-     * @param list<string> $allowedOrigins
+     * @param array<array-key, string> $allowedOrigins
      */
     public function __construct(
         public string $host = '127.0.0.1',
@@ -39,15 +39,7 @@ final readonly class WebSocketOptions implements WebSocketOptionsInterface
         public int $maxTotalOutgoingBufferSize = 67_108_864,
         public int $maxTotalIncomingBufferSize = 67_108_864,
     ) {
-        $origins = [];
-        foreach ($allowedOrigins as $key => $origin) {
-            if (!is_string($origin) || $origin === '' || trim($origin) !== $origin) {
-                throw new \InvalidArgumentException('WebSocket allowed origins must be non-empty strings without surrounding whitespace.');
-            }
-            $origins[$key] = $origin;
-        }
-        // Assign values, not caller-owned references into a readonly array.
-        $this->allowedOrigins = $origins;
+        $this->allowedOrigins = self::copyOrigins($allowedOrigins);
 
         if ($this->port < 1 || $this->port > 65_535) {
             throw new \InvalidArgumentException('WebSocket port must be between 1 and 65535.');
@@ -120,6 +112,23 @@ final readonly class WebSocketOptions implements WebSocketOptionsInterface
         if ($this->backlog < 1) {
             throw new \InvalidArgumentException('WebSocket backlog must be positive.');
         }
+    }
+
+    /**
+     * Detach caller-owned references and keep the input order.
+     * @param array<array-key, mixed> $origins
+     * @return list<string>
+     */
+    private static function copyOrigins(array $origins): array
+    {
+        $result = [];
+        foreach ($origins as $origin) {
+            if (!is_string($origin) || $origin === '' || trim($origin) !== $origin) {
+                throw new \InvalidArgumentException('WebSocket allowed origins must be non-empty strings without surrounding whitespace.');
+            }
+            $result[] = $origin;
+        }
+        return $result;
     }
 
     public static function fromConfig(Config $config): self

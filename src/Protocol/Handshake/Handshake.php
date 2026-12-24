@@ -84,9 +84,7 @@ final readonly class Handshake implements HandshakeInterface
         $lines = explode("\r\n", substr($rawRequest, 0, $headerEnd));
         $requestLine = array_shift($lines);
 
-        if (!is_string($requestLine)
-            || !preg_match('/^(?<method>[!#$%&\'*+.^_\x60|~0-9A-Za-z-]+) (?<target>[^\x00-\x20\x7f]+) HTTP\/1\.1\z/', $requestLine, $matches)
-        ) {
+        if (!preg_match('/^(?<method>[!#$%&\'*+.^_\x60|~0-9A-Za-z-]+) (?<target>[^\x00-\x20\x7f]+) HTTP\/1\.1\z/', $requestLine, $matches)) {
             return null;
         }
 

@@ -138,13 +138,7 @@ final class SelectEventLoop implements EventLoopInterface
 
         try {
             while ($this->running) {
-                $this->runDeferred();
-                if (!$this->running) {
-                    break;
-                }
-
-                $this->runDueTimers();
-                if (!$this->running || !$this->hasWork()) {
+                if (!$this->runDeferred() || !$this->runDueTimers() || !$this->hasWork()) {
                     break;
                 }
 
@@ -157,16 +151,7 @@ final class SelectEventLoop implements EventLoopInterface
                     continue;
                 }
 
-                $selection = $this->selector->select(
-                    $this->listenerTargets,
-                    $this->readTargets,
-                    $this->writeTargets,
-                    $timeoutUsec,
-                );
-
-                if ($this->running) {
-                    $this->dispatchSelection($selection);
-                }
+                $this->pollSockets($timeoutUsec);
             }
         } finally {
             $this->running = false;
@@ -184,7 +169,7 @@ final class SelectEventLoop implements EventLoopInterface
         return new LoopWatcher($this->nextId++, $callback, $cancel);
     }
 
-    private function runDeferred(): void
+    private function runDeferred(): bool
     {
         $callbacks = $this->deferred;
         $this->deferred = [];
@@ -201,21 +186,23 @@ final class SelectEventLoop implements EventLoopInterface
             }
 
             if (!$this->running) {
-                break;
+                return false;
             }
         }
+        return $this->running;
     }
 
-    private function runDueTimers(): void
+    private function runDueTimers(): bool
     {
         $ready = $this->timers->readyIds(($this->clock->nowNanoseconds() / 1_000_000));
         foreach ($ready as $id) {
             $this->timers->get($id)?->invoke();
 
             if (!$this->running) {
-                break;
+                return false;
             }
         }
+        return $this->running;
     }
 
     private function hasWork(): bool
@@ -252,6 +239,20 @@ final class SelectEventLoop implements EventLoopInterface
         }
 
         return (int) max(0.0, $timerTimeoutUsec);
+    }
+
+    private function pollSockets(int $timeoutUsec): void
+    {
+        $selection = $this->selector->select(
+            $this->listenerTargets,
+            $this->readTargets,
+            $this->writeTargets,
+            $timeoutUsec,
+        );
+
+        if ($this->running) {
+            $this->dispatchSelection($selection);
+        }
     }
 
     private function dispatchSelection(SocketSelectionInterface $selection): void

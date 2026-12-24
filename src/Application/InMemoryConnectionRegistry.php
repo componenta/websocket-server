@@ -8,7 +8,7 @@ use Componenta\WebSocket\Connection\ConnectionInterface;
 
 final class InMemoryConnectionRegistry implements ConnectionRegistryInterface
 {
-    /** @var array<string, ConnectionInterface> */
+    /** @var array<array-key, ConnectionInterface> */
     private array $connections = [];
 
     public function add(ConnectionInterface $connection): void

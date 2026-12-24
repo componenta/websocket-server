@@ -142,8 +142,10 @@ describe('WebSocket stream socket selector', function () {
         $socket = new ContractBackedStreamSocket($resources[0], 'local');
         $socket->close();
         try {
-            expect(fn () => (new StreamSocketSelector())->assertSelectable($socket))
-                ->toThrow(InvalidArgumentException::class);
+            $selector = new StreamSocketSelector();
+            expect(fn () => $selector->assertSelectable($socket))->toThrow(InvalidArgumentException::class)
+                ->and(fn () => $selector->select([], [$socket], [], 0))->toThrow(InvalidArgumentException::class)
+                ->and(fn () => $selector->select([], [], [$socket], 0))->toThrow(InvalidArgumentException::class);
         } finally {
             fclose($resources[1]);
         }

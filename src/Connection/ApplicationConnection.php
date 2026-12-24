@@ -19,7 +19,9 @@ final class ApplicationConnection implements ConnectionInterface
     public ?CloseInfo $closeInfo { get => $this->connection->closeInfo; }
     public ConnectionContextInterface $context {
         get => $this->connection->context;
-        set => $this->connection->context = $value;
+        set {
+            $this->connection->context = $value;
+        }
     }
 
     public function __construct(private readonly ConnectionInterface $connection) {}

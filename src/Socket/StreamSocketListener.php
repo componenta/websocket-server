@@ -6,16 +6,16 @@ namespace Componenta\WebSocket\Socket;
 
 final class StreamSocketListener implements StreamSocketListenerInterface
 {
-    public int|string $id {
-        get => (int) $this->resource;
-    }
+    public readonly int $id;
 
+    /** @param resource $resource */
     public function __construct(
         public private(set) readonly mixed $resource,
     ) {
-        if (!stream_set_blocking($this->resource, false)) {
+        if (!stream_set_blocking($resource, false)) {
             throw new \RuntimeException('Unable to configure a nonblocking WebSocket listener.');
         }
+        $this->id = (int) $resource;
     }
 
     public function accept(): ?SocketInterface
@@ -38,7 +38,7 @@ final class StreamSocketListener implements StreamSocketListenerInterface
         }
 
         try {
-            return new StreamSocket($client, $remoteAddress ?: '');
+            return new StreamSocket($client, is_string($remoteAddress) ? $remoteAddress : '');
         } catch (\Throwable $error) {
             fclose($client);
             throw $error;

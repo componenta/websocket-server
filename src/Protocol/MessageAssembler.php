@@ -57,7 +57,8 @@ final class MessageAssembler implements MessageAssemblerInterface
 
     private function pushContinuationFrame(Frame $frame): ?Message
     {
-        if ($this->fragmentOpcode === null) {
+        $opcode = $this->fragmentOpcode;
+        if ($opcode === null) {
             throw new ProtocolException('Unexpected WebSocket continuation frame.');
         }
 
@@ -68,7 +69,6 @@ final class MessageAssembler implements MessageAssemblerInterface
             return null;
         }
 
-        $opcode = $this->fragmentOpcode;
         $payload = $this->fragmentPayload;
         $this->assertTextPayload($opcode, $payload);
         $message = new Message($opcode, $payload);

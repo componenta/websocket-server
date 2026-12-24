@@ -26,6 +26,12 @@ use Componenta\WebSocket\Transport\WebSocketServerInterface;
 use Psr\Container\ContainerInterface;
 
 describe('WebSocket config provider', function () {
+    it('exposes one constant for each WebSocket setting', function () {
+        $keys = (new ReflectionClass(WebSocketConfigKey::class))->getConstants();
+        expect(WebSocketConfigKey::APPLICATION)->toBe('componenta.websocket.application')
+            ->and(array_unique($keys))->toBe($keys);
+    });
+
     it('does not declare a dependency on the app integration package', function () {
         $manifest = json_decode(
             file_get_contents(dirname(__DIR__) . '/composer.json'),

@@ -98,7 +98,7 @@ final class FrameCodec implements FrameCodecInterface
                 return null;
             }
 
-            $payloadLength = unpack('n', $buffer, $offset)[1];
+            $payloadLength = (ord($buffer[$offset]) << 8) | ord($buffer[$offset + 1]);
 
             if ($payloadLength < 126) {
                 throw new ProtocolException('WebSocket payload uses non-minimal length encoding.');
@@ -115,7 +115,7 @@ final class FrameCodec implements FrameCodecInterface
             }
 
             if (PHP_INT_SIZE >= 8) {
-                $payloadLength = unpack('J', $buffer, $offset)[1];
+                $payloadLength = unpack('J', $buffer, $offset)[1] ?? null;
             } else {
                 if (substr($buffer, $offset, 4) !== "\x00\x00\x00\x00"
                     || (ord($buffer[$offset + 4]) & 0x80) !== 0
@@ -125,9 +125,12 @@ final class FrameCodec implements FrameCodecInterface
                         CloseCode::PAYLOAD_TOO_LARGE,
                     );
                 }
-                $payloadLength = unpack('N', $buffer, $offset + 4)[1];
+                $payloadLength = unpack('N', $buffer, $offset + 4)[1] ?? null;
             }
 
+            if (!is_int($payloadLength)) {
+                throw new ProtocolException('Unable to decode WebSocket payload length.');
+            }
             if ($payloadLength < 65_536) {
                 throw new ProtocolException('WebSocket payload uses non-minimal length encoding.');
             }

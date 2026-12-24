@@ -14,6 +14,7 @@ interface WorkerMessageInterface extends Arrayable
 
     public WorkerMessageTargetInterface $target { get; }
 
+    /** @var array<string, mixed> */
     public array $payload { get; }
 
     public \DateTimeImmutable $createdAt { get; }

@@ -6,21 +6,23 @@ namespace Componenta\WebSocket\Socket;
 
 final class StreamSocket implements StreamSocketInterface
 {
-    public int|string $id {
-        get => (int) $this->resource;
-    }
+    private static ?\Closure $ignoreNativeDiagnostic = null;
+
+    public readonly int $id;
 
     public bool $eof {
         get => !is_resource($this->resource) || feof($this->resource);
     }
 
+    /** @param resource $resource */
     public function __construct(
         public private(set) readonly mixed $resource,
         public private(set) readonly string $remoteAddress,
     ) {
-        if (!stream_set_blocking($this->resource, false)) {
+        if (!stream_set_blocking($resource, false)) {
             throw new \RuntimeException('Unable to configure a nonblocking WebSocket stream.');
         }
+        $this->id = (int) $resource;
     }
 
     public function read(int $maxBytes): SocketReadResult
@@ -29,10 +31,13 @@ final class StreamSocket implements StreamSocketInterface
             return new SocketReadResult(SocketReadStatus::CLOSED);
         }
 
+        if ($maxBytes < 1) {
+            throw new \ValueError('Socket read length must be positive.');
+        }
+
         // Native I/O failures may emit E_NOTICE or E_WARNING before returning
         // false. Keep those failures in the typed result contract.
-        static $ignoreNativeDiagnostic = static fn (int $level, string $message): bool => true;
-        set_error_handler($ignoreNativeDiagnostic, E_NOTICE | E_WARNING);
+        set_error_handler(self::$ignoreNativeDiagnostic ??= static fn (): bool => true, E_NOTICE | E_WARNING);
         try {
             $bytes = fread($this->resource, $maxBytes);
         } finally {
@@ -60,8 +65,7 @@ final class StreamSocket implements StreamSocketInterface
             return new SocketWriteResult(SocketWriteStatus::WRITTEN);
         }
 
-        static $ignoreNativeDiagnostic = static fn (int $level, string $message): bool => true;
-        set_error_handler($ignoreNativeDiagnostic, E_NOTICE | E_WARNING);
+        set_error_handler(self::$ignoreNativeDiagnostic ??= static fn (): bool => true, E_NOTICE | E_WARNING);
         try {
             $written = fwrite($this->resource, $bytes);
         } finally {

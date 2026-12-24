@@ -10,7 +10,6 @@ final class ConfigKey
     public const string PORT = 'componenta.websocket.port';
     public const string PATH = 'componenta.websocket.path';
     public const string APPLICATION = 'componenta.websocket.application';
-    public const string HANDLER = 'componenta.websocket.application';
     public const string ALLOWED_ORIGINS = 'componenta.websocket.allowed_origins';
     public const string MAX_FRAME_PAYLOAD_SIZE = 'componenta.websocket.max_frame_payload_size';
     public const string MAX_MESSAGE_PAYLOAD_SIZE = 'componenta.websocket.max_message_payload_size';

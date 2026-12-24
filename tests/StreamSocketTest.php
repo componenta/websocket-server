@@ -59,6 +59,7 @@ describe('Stream socket lifecycle', function () {
         $socket = new StreamSocket($resources[0], 'local');
 
         try {
+            expect(fn () => $socket->read(0))->toThrow(ValueError::class);
             expect($socket->read(8192)->status)->toBe(SocketReadStatus::EMPTY);
             fwrite($resources[1], 'hello');
             LoopbackSocketPair::waitUntilReadable($resources[0]);

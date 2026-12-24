@@ -7,7 +7,7 @@ namespace Componenta\WebSocket\Loop;
 /** @internal Indexes deadlines while the event loop dispatches ready timers in registration order. */
 final class TimerQueue
 {
-    /** @var list<LoopTimer> */
+    /** @var array<int, LoopTimer> Indexed by heap position. */
     private array $heap = [];
 
     /** @var array<int|string, int> Positions keep their keys in registration order. */

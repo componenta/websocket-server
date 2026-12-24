@@ -12,16 +12,23 @@ final readonly class StreamSocketSelector implements SocketSelectorInterface
             throw new \InvalidArgumentException('Stream socket selector requires a stream resource target.');
         }
 
-        if (!is_resource($target->resource)) {
-            throw new \InvalidArgumentException('Cannot select a closed stream resource.');
-        }
-
-        $read = [$target->resource];
+        $read = [self::resource($target)];
         $write = [];
         // An interrupted probe is not a successful admission check.
         if (!$this->poll($read, $write, 0)) {
             throw new \RuntimeException('Socket admission check was interrupted.');
         }
+    }
+
+    /** @return resource */
+    private static function resource(StreamSocketInterface|StreamSocketListenerInterface $target): mixed
+    {
+        $resource = $target->resource;
+        if (!is_resource($resource)) {
+            throw new \InvalidArgumentException('Cannot select a closed stream resource.');
+        }
+
+        return $resource;
     }
 
     public function select(
@@ -45,8 +52,9 @@ final readonly class StreamSocketSelector implements SocketSelectorInterface
                 ));
             }
 
-            $readResources[] = $listener->resource;
-            $listenerSockets[(int) $listener->resource] = $listener;
+            $resource = self::resource($listener);
+            $readResources[] = $resource;
+            $listenerSockets[(int) $resource] = $listener;
         }
 
         foreach ($read as $socket) {
@@ -54,8 +62,9 @@ final readonly class StreamSocketSelector implements SocketSelectorInterface
                 throw new \InvalidArgumentException(sprintf('%s supports only %s.', self::class, StreamSocketInterface::class));
             }
 
-            $readResources[] = $socket->resource;
-            $readSockets[(int) $socket->resource] = $socket;
+            $resource = self::resource($socket);
+            $readResources[] = $resource;
+            $readSockets[(int) $resource] = $socket;
         }
 
         foreach ($write as $socket) {
@@ -63,8 +72,9 @@ final readonly class StreamSocketSelector implements SocketSelectorInterface
                 throw new \InvalidArgumentException(sprintf('%s supports only %s.', self::class, StreamSocketInterface::class));
             }
 
-            $writeResources[] = $socket->resource;
-            $writeSockets[(int) $socket->resource] = $socket;
+            $resource = self::resource($socket);
+            $writeResources[] = $resource;
+            $writeSockets[(int) $resource] = $socket;
         }
 
         if ($timeoutUsec < 0) {

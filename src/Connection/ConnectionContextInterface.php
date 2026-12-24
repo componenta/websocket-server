@@ -6,9 +6,6 @@ namespace Componenta\WebSocket\Connection;
 
 use Componenta\Arrayable\Arrayable;
 
-/**
- * @extends Arrayable<int|string, mixed>
- */
 interface ConnectionContextInterface extends Arrayable
 {
     public function has(string $key): bool;

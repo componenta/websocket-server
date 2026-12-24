@@ -252,8 +252,7 @@ final class Server implements WebSocketServerInterface
         } catch (\Throwable $error) {
             $completed = $this->applicationInvocationFailed($state, $session, $error);
         }
-        if (!$completed && !$connection->closing) {
-            $this->closeConnection($state, $session, CloseInfo::transport('Unable to queue application error close frame.'));
+        if (!$completed && $this->closeAfterFailedInvocation($state, $session)) {
             return;
         }
         $this->flushOrWatch($state, $session);
@@ -322,9 +321,18 @@ final class Server implements WebSocketServerInterface
         } catch (\Throwable $error) {
             $completed = $this->applicationInvocationFailed($state, $session, $error);
         }
-        if (!$completed && !$connection->closing) {
-            $this->closeConnection($state, $session, CloseInfo::transport('Unable to queue application error close frame.'));
+        if (!$completed) {
+            $this->closeAfterFailedInvocation($state, $session);
         }
+    }
+
+    private function closeAfterFailedInvocation(ServerRunState $state, ActiveSession $session): bool
+    {
+        if ($session->connection->closing) {
+            return false;
+        }
+        $this->closeConnection($state, $session, CloseInfo::transport('Unable to queue application error close frame.'));
+        return true;
     }
 
     /**

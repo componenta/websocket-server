@@ -75,17 +75,26 @@ final readonly class ShutdownCoordinator
                 }
             }
 
-            if (!$progress && $state->activeCount() > 0) {
-                $remainingMs = $deadline - ($this->clock->nowNanoseconds() / 1_000_000);
-                $waitUsec = (int) (max(0.0, min(1.0, $remainingMs)) * 1000);
-                if ($waitUsec > 0) {
-                    usleep($waitUsec);
-                }
+            if (!$progress) {
+                $this->pauseBeforeRetry($state, $deadline);
             }
         }
 
         foreach ($state->active() as $session) {
             $close($session, $session->shutdownCloseInfo());
+        }
+    }
+
+    private function pauseBeforeRetry(ServerRunState $state, float $deadline): void
+    {
+        // A close callback may have removed the last active session.
+        if ($state->activeCount() === 0) {
+            return;
+        }
+        $remainingMs = $deadline - ($this->clock->nowNanoseconds() / 1_000_000);
+        $waitUsec = (int) (max(0.0, min(1.0, $remainingMs)) * 1000);
+        if ($waitUsec > 0) {
+            usleep($waitUsec);
         }
     }
 }

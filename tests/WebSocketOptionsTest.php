@@ -8,6 +8,14 @@ use Componenta\WebSocket\Config\ConfigKey;
 use Componenta\WebSocket\Config\WebSocketOptions;
 
 describe('WebSocket options contract', function () {
+    it('copies sparse allowed origins into an independent list', function () {
+        $origin = 'https://first.example';
+        $options = new WebSocketOptions(allowedOrigins: [2 => &$origin, 4 => 'https://second.example']);
+        $origin = 'https://changed.example';
+
+        expect($options->allowedOrigins)->toBe(['https://first.example', 'https://second.example']);
+    });
+
     it('preserves constructor defaults when no settings are provided', function () {
         expect(WebSocketOptions::fromConfig(new Config([], new Environment([]))))
             ->toEqual(new WebSocketOptions());

@@ -36,6 +36,18 @@ function contractTestConnection(int $maxOutgoingBufferSize = 1024): Connection
     );
 }
 
+it('releases the previous context when replaced on the transport', function () {
+    $connection = contractTestConnection();
+    $handle = $connection->application;
+    $handle->context = new ConnectionContext(['key' => 'previous']);
+    $previous = WeakReference::create($handle->context);
+    expect($connection->context->get('key'))->toBe('previous');
+
+    $connection->context = new ConnectionContext();
+    expect($handle->context)->toBe($connection->context)
+        ->and($previous->get())->toBeNull();
+});
+
 final class RejectBeforeEncodeFrameCodec implements FrameCodecInterface
 {
     public bool $encoded = false;

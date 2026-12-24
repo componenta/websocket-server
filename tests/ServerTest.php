@@ -488,7 +488,7 @@ function serverTestClientFrame(Opcode $opcode, string $payload, bool $masked = t
 describe('WebSocket server', function () {
     it('keeps pending handshakes alive when the first response write is blocked', function () {
         $clock = new ServerBackpressureClock();
-        $options = new WebSocketOptions(path: '/ws', selectTimeoutUsec: 0);
+        $options = new WebSocketOptions(path: '/ws', selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 2);
         $socket = new ServerBackpressureSocket(
             'client',
             '127.0.0.1:12345',
