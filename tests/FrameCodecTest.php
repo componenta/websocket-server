@@ -37,6 +37,36 @@ describe('WebSocket frame codec', function () {
             ->and($buffer)->toBe($original);
     });
 
+    it('can retry decoding across each partial header and mask boundary', function (int $length, int $headerLength) {
+        $codec = new FrameCodec();
+        $payload = str_repeat('x', $length);
+        $frame = $codec->encode(new Frame(Opcode::BINARY, $payload), masked: true, maskKey: 'mask');
+
+        for ($count = 0; $count < $headerLength + 4; $count++) {
+            $prefix = substr($frame, 0, $count);
+            $buffer = $prefix;
+
+            expect($codec->decode($buffer))->toBeNull()
+                ->and($buffer)->toBe($prefix);
+        }
+
+        $buffer = $frame;
+        expect($codec->decode($buffer)?->payload)->toBe($payload)
+            ->and($buffer)->toBe('');
+    })->with([[0, 2], [126, 4], [65_536, 10]]);
+
+    it('generates a usable mask key and rejects keys of the wrong length', function () {
+        $codec = new FrameCodec();
+        $frame = new Frame(Opcode::TEXT, 'test');
+        $buffer = $codec->encode($frame, masked: true);
+
+        expect(strlen($buffer))->toBe(10)
+            ->and($codec->decode($buffer)?->payload)->toBe('test')
+            ->and($buffer)->toBe('');
+        expect(fn () => $codec->encode($frame, masked: true, maskKey: 'key'))
+            ->toThrow(InvalidArgumentException::class, 'WebSocket mask key must be exactly 4 bytes.');
+    });
+
     it('decodes unmasked server frames when expected', function () {
         $codec = new FrameCodec();
         $buffer = $codec->encode(new Frame(Opcode::BINARY, "\x01\x02"));
@@ -54,6 +84,19 @@ describe('WebSocket frame codec', function () {
 
         expect(fn() => $codec->decode($buffer))->toThrow(ProtocolException::class);
     });
+
+    it('rejects invalid direction, reserved bits and oversized or fragmented control frames', function (string $frame, bool $expectMasked, string $message) {
+        $codec = new FrameCodec();
+        expect(fn () => $codec->decode($frame, expectMasked: $expectMasked))
+            ->toThrow(ProtocolException::class, $message);
+    })->with([
+        'unknown opcode' => ["\x8b\x80mask", true, 'Unknown WebSocket opcode.'],
+        'reserved bit' => ["\xc1\x80mask", true, 'Reserved WebSocket frame bits are not supported.'],
+        'server direction' => ["\x81\x80mask", false, 'Server WebSocket frames must not be masked.'],
+        'fragmented ping' => ["\x09\x80mask", true, 'WebSocket control frames must not be fragmented.'],
+        'oversized ping' => ["\x89\xfe\x00\x7e", true, 'WebSocket control frame payload exceeds 125 bytes.'],
+        'non-minimal wide length' => ["\x82\xff" . pack('NN', 0, 65_535), true, 'WebSocket payload uses non-minimal length encoding.'],
+    ]);
 
     it('rejects non-minimal extended payload lengths', function () {
         $codec = new FrameCodec();

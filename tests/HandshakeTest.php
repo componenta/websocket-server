@@ -84,6 +84,30 @@ describe('WebSocket handshake', function () {
         expect($response->accepted)->toBeTrue();
     });
 
+    it('reports the specific missing or unsupported upgrade field before accepting a request', function (string $header, ?string $value, string $reason) {
+        $request = $value === null
+            ? str_replace($header . ': websocket' . "\r\n", '', webSocketHandshakeRequest())
+            : webSocketHandshakeRequest(headers: [$header => $value]);
+        $response = (new Handshake(new WebSocketOptions()))->accept($request);
+
+        expect($response->accepted)->toBeFalse()
+            ->and($response->status)->toBe(400)
+            ->and($response->response)->toEndWith($reason . "\n");
+    })->with([
+        'omitted upgrade header' => [Header::UPGRADE, null, 'Missing WebSocket upgrade header'],
+        'unsupported upgrade' => [Header::UPGRADE, 'other, h2c', 'Missing WebSocket upgrade header'],
+        'connection without upgrade token' => [Header::CONNECTION, 'keep-alive', 'Missing connection upgrade token'],
+        'empty WebSocket key' => [Header::SEC_WEBSOCKET_KEY, '', 'Invalid WebSocket key'],
+    ]);
+
+    it('rejects invalid HTTP authorities and fragments in upgrade request targets', function (string $target) {
+        $response = (new Handshake(new WebSocketOptions()))->accept(webSocketHandshakeRequest($target));
+
+        expect($response->accepted)->toBeFalse()
+            ->and($response->status)->toBe(400)
+            ->and($response->request)->toBeNull();
+    })->with(['/ws#section', 'ftp://example.test/ws', 'http://example.test:65536/ws', 'http://[::1/ws']);
+
     it('rejects browser origins when the allowlist is empty', function () {
         $response = (new Handshake(new WebSocketOptions(allowedOrigins: [])))->accept(
             webSocketHandshakeRequest(headers: [Header::ORIGIN => 'https://example.test']),

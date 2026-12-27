@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInitiator;
+use Componenta\WebSocket\Connection\BufferBudget;
 use Componenta\WebSocket\Connection\Connection;
 use Componenta\WebSocket\Tests\Support\ReceivedMessages;
 use Componenta\WebSocket\Connection\ConnectionContext;
@@ -110,6 +111,140 @@ final class ConnectionPartialWriteSocket implements SocketInterface
 }
 
 describe('WebSocket connection contract', function () {
+    it('validates byte reservations without changing the last available capacity', function () {
+        $budget = new BufferBudget(5);
+
+        expect(fn () => new BufferBudget(0))->toThrow(InvalidArgumentException::class, 'Buffer budget must be positive.');
+        expect(fn () => $budget->reserve(-1))->toThrow(InvalidArgumentException::class, 'Buffer reservation must not be negative.');
+        expect($budget->reserve(4))->toBeTrue();
+        expect(fn () => $budget->release(5))->toThrow(LogicException::class, 'Invalid buffer reservation release.');
+        expect($budget->reserve(1))->toBeTrue()->and($budget->reserve(1))->toBeFalse();
+        $budget->release(5);
+        expect($budget->reserve(5))->toBeTrue();
+    });
+
+    it('starts write notification immediately if a queued connection gets a notifier', function () {
+        $connection = contractTestConnection();
+        try {
+            expect($connection->sendText('queued')->accepted)->toBeTrue();
+            $notifications = 0;
+            $connection->setWriteNotifier(static function () use (&$notifications): void { ++$notifications; });
+            expect($notifications)->toBe(1);
+            expect($connection->sendText('also queued')->accepted)->toBeTrue();
+            expect($notifications)->toBe(1);
+        } finally {
+            $connection->socket->close();
+        }
+    });
+
+    it('reports the failure to queue a peer ping reply when the write budget is exhausted', function () {
+        $connection = contractTestConnection(maxOutgoingBufferSize: 1);
+        try {
+            $ping = (new FrameCodec())->encode(new Frame(Opcode::PING, 'peer'), masked: true, maskKey: 'test');
+            expect(fn () => ReceivedMessages::collect($connection, $ping))
+                ->toThrow(RuntimeException::class, 'Unable to queue WebSocket pong frame.');
+            expect($connection->queuedBytes)->toBe(0);
+        } finally {
+            $connection->socket->close();
+        }
+    });
+
+    it('releases the shared reservation when a custom encoder reports an invalid size or throws', function (int $size, bool $throws) {
+        $codec = $this->createStub(FrameCodecInterface::class);
+        $codec->method('encodedSize')->willReturn($size);
+        $failure = new RuntimeException('fixture encoding failed');
+        if ($throws) {
+            $codec->method('encode')->willThrowException($failure);
+        } else {
+            $codec->method('encode')->willReturn('short');
+        }
+        $budget = new BufferBudget(16);
+        $connection = new Connection(new ConnectionPartialWriteSocket(), $codec, new MessageAssembler(64),
+            64, 'contract', new HandshakeRequest('GET', '/ws', '/ws', []), outgoingBudget: $budget);
+
+        try {
+            $connection->sendText('data');
+            throw new \UnexpectedValueException('Expected an invalid codec result.');
+        } catch (RuntimeException|LogicException $error) {
+            if ($throws) {
+                expect($error)->toBe($failure);
+            } else {
+                expect($error)->toBeInstanceOf(LogicException::class)
+                    ->and($error->getMessage())->toBe($size < 0
+                        ? 'Frame codec reported a negative encoded size.'
+                        : 'Frame codec encoded size does not match its reported size.');
+            }
+        }
+
+        expect($connection->queuedBytes)->toBe(0)
+            ->and($connection->flush())->toBeTrue()
+            ->and($budget->reserve(16))->toBeTrue();
+    })->with(['negative size' => [-1, false], 'mismatched length' => [9, false], 'encoder exception' => [9, true]]);
+
+    it('rejects a message assembler that still holds another connection’s fragment', function () {
+        $assembler = new MessageAssembler(64);
+        $assembler->push(new Frame(Opcode::TEXT, 'partial', final: false));
+
+        expect(fn () => new Connection(new ConnectionPartialWriteSocket(), new FrameCodec(), $assembler,
+            64, 'contract', new HandshakeRequest('GET', '/ws', '/ws', [])))
+            ->toThrow(InvalidArgumentException::class, 'Connection requires a fresh message assembler.');
+    });
+
+    it('rejects a recursive receive without preventing the next ordinary read', function () {
+        $connection = contractTestConnection();
+        try {
+            $codec = new FrameCodec();
+            $first = $codec->encode(new Frame(Opcode::TEXT, 'first'), masked: true, maskKey: 'test');
+            $next = $codec->encode(new Frame(Opcode::TEXT, 'next'), masked: true, maskKey: 'test');
+
+            $connection->receiveBytes($first, function (Message $message) use ($connection, $next): void {
+                expect($message->payload)->toBe('first');
+                expect(fn () => ReceivedMessages::collect($connection, $next))
+                    ->toThrow(LogicException::class, 'WebSocket receive is already in progress.');
+            });
+
+            expect(ReceivedMessages::collect($connection, $next)[0]->payload)->toBe('next');
+        } finally {
+            $connection->socket->close();
+        }
+    });
+
+    it('distinguishes invalid control frame arguments from an already queued ping or close', function () {
+        $connection = contractTestConnection();
+        try {
+            expect(fn () => $connection->ping(str_repeat('x', 126)))
+                ->toThrow(InvalidArgumentException::class, 'WebSocket ping payload must be at most 125 bytes.');
+            expect(fn () => $connection->close(CloseCode::NORMAL, str_repeat('x', 124)))
+                ->toThrow(InvalidArgumentException::class, 'WebSocket close reason must be at most 123 bytes.');
+            expect(fn () => $connection->close(CloseCode::NORMAL, "\xc3\x28"))
+                ->toThrow(InvalidArgumentException::class, 'WebSocket close reason must be valid UTF-8.');
+            expect($connection->send('text')->accepted)->toBeTrue()
+                ->and($connection->ping('first')->accepted)->toBeTrue()
+                ->and($connection->ping('second')->reason)->toBe('A WebSocket ping is already outstanding.')
+                ->and($connection->close(4000, 'application closed')->accepted)->toBeTrue()
+                ->and($connection->close()->reason)->toBe('Connection is not open.')
+                ->and($connection->closeInfo?->code)->toBe(4000);
+        } finally {
+            $connection->socket->close();
+        }
+    });
+
+    it('records an empty peer close and ignores messages on subsequent socket reads', function () {
+        $connection = contractTestConnection();
+        try {
+            $codec = new FrameCodec();
+            $close = $codec->encode(new Frame(Opcode::CLOSE, ''), masked: true, maskKey: 'test');
+            $late = $codec->encode(new Frame(Opcode::TEXT, 'late'), masked: true, maskKey: 'test');
+
+            expect(ReceivedMessages::collect($connection, $close))->toBe([])
+                ->and($connection->closeInfo?->code)->toBe(CloseCode::NO_STATUS)
+                ->and($connection->closeInfo?->initiator)->toBe(CloseInitiator::REMOTE)
+                ->and(ReceivedMessages::collect($connection, $late))->toBe([]);
+        } finally {
+            $connection->socket->close();
+        }
+    });
+
     it('returns send results instead of hiding backpressure as a side effect', function () {
         $connection = contractTestConnection(maxOutgoingBufferSize: 8);
 

@@ -179,4 +179,19 @@ describe('WebSocket stream socket selector', function () {
         expect(fn () => $selector->select([], [], [$socket], 0))->toThrow(InvalidArgumentException::class);
     });
 
+    it('does not treat an interrupted poll as successful admission and restores the caller error handler', function () {
+        $process = proc_open([PHP_BINARY, __DIR__ . '/Support/stream-select-errors.php'],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        expect($process)->toBeResource();
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        expect(proc_close($process))->toBe(0, $stderr . $stdout)
+            ->and($stderr)->toBe('')
+            ->and($stdout)->toBe("Selector failures classified.\n");
+    });
+
 });

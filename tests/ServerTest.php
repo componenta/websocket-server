@@ -5,15 +5,24 @@ declare(strict_types=1);
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Connection\ConnectionFactory;
+use Componenta\WebSocket\Connection\ConnectionFactoryInterface;
 use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Protocol\FrameCodec;
+use Componenta\WebSocket\Protocol\FrameCodecInterface;
 use Componenta\WebSocket\Protocol\Frame;
 use Componenta\WebSocket\Protocol\Handshake\Handshake;
+use Componenta\WebSocket\Protocol\Handshake\HandshakeInterface;
+use Componenta\WebSocket\Protocol\Handshake\HandshakeResponse;
 use Componenta\WebSocket\Protocol\Message;
 use Componenta\WebSocket\Protocol\MessageAssemblerFactory;
 use Componenta\WebSocket\Protocol\Opcode;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
+use Componenta\WebSocket\Connection\PendingConnectionFactoryInterface;
+use Componenta\WebSocket\Connection\PendingConnection;
+use Componenta\WebSocket\Connection\TransportConnectionInterface;
 use Componenta\WebSocket\Application\SafeWebSocketApplicationInvoker;
+use Componenta\WebSocket\Application\WebSocketApplicationInvokerInterface;
+use Componenta\WebSocket\Exception\ProtocolException;
 use Componenta\WebSocket\Loop\SelectEventLoop;
 use Componenta\WebSocket\Transport\Server;
 use Componenta\WebSocket\Socket\SocketInterface;
@@ -34,6 +43,7 @@ use Componenta\WebSocket\Config\WebSocketOptionsInterface;
 use Componenta\WebSocket\Transport\WebSocketServerInterface;
 use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Connection\Connection;
+use PHPUnit\Framework\MockObject\Runtime\PropertyHook;
 
 final class ServerBackpressureClock implements MonotonicClockInterface
 {
@@ -159,10 +169,10 @@ final class ServerScriptedSocket implements SocketInterface
     public int $writeCalls = 0;
     public bool $closed = false;
 
-    /** @var list<SocketReadResult> */
+    /** @var list<SocketReadResult|Throwable> */
     private array $reads;
 
-    /** @var list<SocketWriteResult> */
+    /** @var list<SocketWriteResult|Throwable> */
     private array $writes;
 
     public bool $eof {
@@ -170,14 +180,15 @@ final class ServerScriptedSocket implements SocketInterface
     }
 
     /**
-     * @param list<SocketReadResult> $reads
-     * @param list<SocketWriteResult> $writes
+     * @param list<SocketReadResult|Throwable> $reads
+     * @param list<SocketWriteResult|Throwable> $writes
      */
     public function __construct(
         public int|string $id,
         public string $remoteAddress,
         array $reads = [],
         array $writes = [],
+        private readonly ?Throwable $closeFailure = null,
     ) {
         $this->reads = $reads;
         $this->writes = $writes;
@@ -185,13 +196,21 @@ final class ServerScriptedSocket implements SocketInterface
 
     public function read(int $maxBytes): SocketReadResult
     {
-        return array_shift($this->reads) ?? new SocketReadResult(SocketReadStatus::EMPTY);
+        $result = array_shift($this->reads);
+        if ($result instanceof Throwable) {
+            throw $result;
+        }
+
+        return $result ?? new SocketReadResult(SocketReadStatus::EMPTY);
     }
 
     public function write(string $bytes): SocketWriteResult
     {
         $this->writeCalls++;
         $result = array_shift($this->writes);
+        if ($result instanceof Throwable) {
+            throw $result;
+        }
 
         if ($result === null) {
             $this->written .= $bytes;
@@ -212,6 +231,9 @@ final class ServerScriptedSocket implements SocketInterface
     public function close(): void
     {
         $this->closed = true;
+        if ($this->closeFailure !== null) {
+            throw $this->closeFailure;
+        }
     }
 }
 
@@ -237,12 +259,12 @@ final class ServerQueueListener implements SocketListenerInterface
 {
     public bool $closed = false;
 
-    /** @var list<SocketInterface> */
+    /** @var list<SocketInterface|Throwable> */
     private array $sockets;
 
     public function __construct(
         public int|string $id,
-        SocketInterface ...$sockets,
+        SocketInterface|Throwable ...$sockets,
     ) {
         $this->sockets = $sockets;
     }
@@ -253,7 +275,11 @@ final class ServerQueueListener implements SocketListenerInterface
 
     public function accept(): ?SocketInterface
     {
-        return array_shift($this->sockets);
+        $next = array_shift($this->sockets);
+        if ($next instanceof Throwable) {
+            throw $next;
+        }
+        return $next;
     }
 
     public function close(): void
@@ -1517,6 +1543,412 @@ describe('WebSocket server', function () {
         $loop->run();
 
         expect($calls)->toBe(['stop inactive server', 'unrelated task']);
+    });
+
+    it('rejects reentrant runs while allowing the event loop to finish the outer run', function () {
+        $clock = new ServerBackpressureClock();
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, selectTimeoutUsec: 0);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $listener = new ServerQueueListener('listener');
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerRuntimeApplication();
+        $loop->defer(fn () => expect(fn () => $server->run($application))
+            ->toThrow(LogicException::class, 'WebSocket server is already running.'));
+        $loop->defer(fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($listener->closed)->toBeTrue()
+            ->and($application->errors)->toBe([]);
+    });
+
+    it('releases pending sockets when an application-provided handshake dependency fails', function (string $stage) {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $codec = new FrameCodec();
+        $failure = new RuntimeException('fixture dependency failed');
+        $pending = new PendingConnectionFactory($clock);
+        $handshake = new Handshake($options);
+        $connections = new ConnectionFactory($codec, $options, new MessageAssemblerFactory());
+
+        if ($stage === 'pending') {
+            $pending = $this->createStub(PendingConnectionFactoryInterface::class);
+            $pending->method('create')->willThrowException($failure);
+        } elseif ($stage === 'response') {
+            $handshake = $this->createStub(HandshakeInterface::class);
+            $handshake->method('accept')->willReturn(new HandshakeResponse(true, 101, "HTTP/1.1 101 Switching Protocols\r\n\r\n"));
+        } else {
+            $connections = $this->createStub(ConnectionFactoryInterface::class);
+            $connections->method('create')->willThrowException($failure);
+        }
+
+        $socket = new ServerScriptedSocket('client', 'local', [new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake())]);
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop, $handshake,
+            $connections, $pending, serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerRuntimeApplication(stopOnFailed: true);
+        $application->server = $server;
+        $loop->delay(100, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($socket->closed)->toBeTrue()
+            ->and($listener->closed)->toBeTrue()
+            ->and($application->connected)->toBe(0)
+            ->and($application->disconnected)->toBe(0)
+            ->and($application->errors)->toHaveCount(1)
+            ->and($application->errors[0]->connection)->toBeNull()
+            ->and($application->errors[0]->phase)->toBe($stage === 'pending' ? WebSocketErrorPhase::ACCEPT : WebSocketErrorPhase::HANDSHAKE);
+        if ($stage === 'response') {
+            expect($application->errors[0]->error->getMessage())->toBe('Accepted WebSocket handshake did not include a request.');
+        } else {
+            expect($application->errors[0]->error)->toBe($failure);
+        }
+    })->with(['pending', 'response', 'connection']);
+
+    it('waits through empty reads and a split handshake before announcing an application connection', function () {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $request = serverTestHandshake();
+        $socket = new ServerScriptedSocket('client', 'local', [
+            new SocketReadResult(SocketReadStatus::EMPTY),
+            new SocketReadResult(SocketReadStatus::DATA, substr($request, 0, -2)),
+            new SocketReadResult(SocketReadStatus::EMPTY),
+            new SocketReadResult(SocketReadStatus::DATA, substr($request, -2)),
+            new SocketReadResult(SocketReadStatus::EMPTY),
+            new SocketReadResult(SocketReadStatus::DATA, serverTestClientFrame(Opcode::TEXT, 'ready')),
+        ]);
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerRuntimeApplication(stopOnReceived: true);
+        $application->server = $server;
+        $loop->delay(100, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->connected)->toBe(1)
+            ->and($application->received)->toBe(1)
+            ->and($application->disconnected)->toBe(1)
+            ->and($application->errors)->toBe([])
+            ->and($socket->written)->toStartWith('HTTP/1.1 101 ')
+            ->and($socket->closed)->toBeTrue();
+    });
+
+    it('preserves a thrown read error and closes only the affected established connection', function () {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $failure = new RuntimeException('reading from client failed');
+        $broken = new ServerScriptedSocket('broken', 'client-a', [
+            new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
+            $failure,
+        ]);
+        $other = new ServerScriptedSocket('other', 'client-b', [
+            new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
+            new SocketReadResult(SocketReadStatus::DATA, serverTestClientFrame(Opcode::TEXT, 'still connected')),
+        ]);
+        $listener = new ServerQueueListener('listener', $broken, $other);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerRuntimeApplication(stopOnReceived: true);
+        $application->server = $server;
+        $loop->delay(100, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->connected)->toBe(2)
+            ->and($application->received)->toBe(1)
+            ->and($application->disconnected)->toBe(2)
+            ->and($application->errors)->toHaveCount(1)
+            ->and($application->errors[0]->phase)->toBe(WebSocketErrorPhase::READ)
+            ->and($application->errors[0]->error)->toBe($failure)
+            ->and($application->errors[0]->connection?->remoteAddress)->toBe('client-a')
+            ->and($broken->closed)->toBeTrue()
+            ->and($other->closed)->toBeTrue();
+    });
+
+    it('releases the connection when a lifecycle control frame cannot fit in its write queue', function (int $heartbeat, int $idle, string $reason) {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(maxOutgoingBufferSize: 1, heartbeatIntervalMs: $heartbeat,
+            idleTimeoutMs: $idle, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $socket = new ServerScriptedSocket('client', 'local', [new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake())]);
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerBackpressureApplication(stopOnConnected: false, stopOnDisconnected: true);
+        $application->server = $server;
+        $loop->delay(250, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->connected)->toBe(1)
+            ->and($application->disconnected)->toBe(1)
+            ->and($application->lastClose?->reason)->toBe($reason)
+            ->and($application->errors)->toBe([])
+            ->and($socket->written)->toStartWith('HTTP/1.1 101 ')
+            ->and($socket->closed)->toBeTrue();
+    })->with([
+        'ping' => [20, 0, 'Unable to queue WebSocket ping frame.'],
+        'idle close' => [0, 20, 'Unable to queue idle timeout close frame.'],
+    ]);
+
+    it('reports shutdown write failures and releases the accepted socket', function (bool $exception) {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 100);
+        $failure = new RuntimeException('Shutdown write failed');
+        $socket = new ServerScriptedSocket('client', 'local', [
+            new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
+        ], [new SocketWriteResult(SocketWriteStatus::WRITTEN), $exception ? $failure : new SocketWriteResult(SocketWriteStatus::ERROR)]);
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerBackpressureApplication();
+        $application->server = $server;
+        $loop->delay(250, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->disconnected)->toBe(1)
+            ->and($application->lastClose?->reason)->toBe('WebSocket shutdown I/O failed.')
+            ->and($application->errors)->toHaveCount(1)
+            ->and($application->errors[0]->phase)->toBe(WebSocketErrorPhase::SHUTDOWN)
+            ->and($application->errors[0]->error->getMessage())->toBe($exception ? 'Shutdown write failed' : 'Unable to write shutdown close frame.')
+            ->and($socket->closed)->toBeTrue();
+    })->with(['native error result' => false, 'socket exception' => true]);
+
+    it('reports a control frame encoder failure and cleans up the active session', function (string $stage, array $phases, string $reason) {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: $stage === 'heartbeat' ? 20 : 0,
+            idleTimeoutMs: $stage === 'idle' ? 20 : 0, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $writeFailure = new RuntimeException('fixture control frame encoder failure');
+        $readFailure = $stage === 'protocol' ? new ProtocolException('fixture decoder protocol failure')
+            : new RuntimeException('fixture receive failure');
+        $codec = $this->createStub(FrameCodecInterface::class);
+        $codec->method('encodedSize')->willThrowException($writeFailure);
+        $codec->method('decode')->willThrowException($readFailure);
+        $invoker = serverTestApplicationInvoker();
+        $applicationFailure = new RuntimeException('fixture application invocation failure');
+        if ($stage === 'application') {
+            $invoker = $this->createStub(WebSocketApplicationInvokerInterface::class);
+            $invoker->method('connected')->willThrowException($applicationFailure);
+            $invoker->method('failed')->willReturnCallback(static fn (WebSocketApplicationInterface $app, WebSocketErrorContextInterface $error) => $app->failed($error));
+            $invoker->method('disconnected')->willReturnCallback(static fn (WebSocketApplicationInterface $app, ConnectionInterface $connection, CloseInfo $close) => $app->disconnected($connection, $close));
+        }
+        $reads = [new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake())];
+        if ($stage === 'protocol' || $stage === 'receive') {
+            $reads[] = new SocketReadResult(SocketReadStatus::DATA, serverTestClientFrame(Opcode::TEXT, 'test'));
+        }
+        $socket = new ServerScriptedSocket('client', 'local', $reads);
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory($codec, $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), $invoker, serverTestErrorFactory(), $clock);
+        $application = new ServerRuntimeApplication(stopOnDisconnected: true);
+        $application->server = $server;
+        $loop->delay(250, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect(array_map(static fn (WebSocketErrorContextInterface $error) => $error->phase, $application->errors))->toBe($phases)
+            ->and($application->errors[array_key_last($application->errors)]->error)->toBe($writeFailure)
+            ->and($application->disconnected)->toBe(1)
+            ->and($application->lastClose?->reason)->toBe($reason)
+            ->and($socket->closed)->toBeTrue();
+        if ($stage === 'application') {
+            expect($application->errors[0]->error)->toBe($applicationFailure);
+        } elseif ($stage === 'protocol' || $stage === 'receive') {
+            expect($application->errors[0]->error)->toBe($readFailure);
+        }
+    })->with([
+        'idle close' => ['idle', [WebSocketErrorPhase::WRITE], 'Unable to queue idle timeout close frame.'],
+        'heartbeat ping' => ['heartbeat', [WebSocketErrorPhase::WRITE], 'Unable to send WebSocket ping.'],
+        'protocol error close' => ['protocol', [WebSocketErrorPhase::READ, WebSocketErrorPhase::WRITE], 'Unable to queue protocol error close frame.'],
+        'receive error close' => ['receive', [WebSocketErrorPhase::READ, WebSocketErrorPhase::WRITE], 'Unable to queue internal error close frame.'],
+        'application error close' => ['application', [WebSocketErrorPhase::APPLICATION, WebSocketErrorPhase::WRITE], 'Unable to queue application error close frame.'],
+    ]);
+
+    it('can admit a new client after the listener reports a transient accept failure', function () {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $failure = new RuntimeException('fixture accept failed');
+        $socket = new ServerScriptedSocket('client', 'local', [new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake())]);
+        $listener = new ServerQueueListener('listener', $failure, $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerBackpressureApplication();
+        $application->server = $server;
+        $loop->delay(250, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->connected)->toBe(1)
+            ->and($application->errors)->toHaveCount(1)
+            ->and($application->errors[0]->phase)->toBe(WebSocketErrorPhase::ACCEPT)
+            ->and($application->errors[0]->error)->toBe($failure)
+            ->and($application->errors[0]->connection)->toBeNull()
+            ->and($socket->written)->toStartWith('HTTP/1.1 101 ')
+            ->and($listener->closed)->toBeTrue();
+    });
+
+    it('isolates partial, blocked and failed overload-response writes from the admitted client', function (string $write) {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(maxPendingConnections: 1, heartbeatIntervalMs: 0,
+            selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $failure = new RuntimeException('fixture overload response failed');
+        $admitted = new ServerScriptedSocket('admitted', 'local', [new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake())]);
+        $refused = new ServerScriptedSocket('refused', 'local', [], [match ($write) {
+            'partial' => new SocketWriteResult(SocketWriteStatus::WRITTEN, 8),
+            'blocked' => new SocketWriteResult(SocketWriteStatus::BLOCKED),
+            'throws' => $failure,
+        }]);
+        $listener = new ServerQueueListener('listener', $admitted, $refused);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop,
+            new Handshake($options), new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerBackpressureApplication();
+        $application->server = $server;
+        $loop->delay(250, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->connected)->toBe(1)
+            ->and($application->disconnected)->toBe(1)
+            ->and($refused->closed)->toBeTrue()
+            ->and($refused->writeCalls)->toBe($write === 'partial' ? 2 : 1)
+            ->and($admitted->written)->toStartWith('HTTP/1.1 101 ');
+        if ($write === 'partial') {
+            expect($refused->written)->toStartWith('HTTP/1.1 503 Service Unavailable')
+                ->and($refused->written)->toEndWith("\r\n\r\nService Unavailable\n");
+        } else {
+            expect($refused->written)->toBe('');
+        }
+        if ($write === 'throws') {
+            expect($application->errors)->toHaveCount(1)
+                ->and($application->errors[0]->phase)->toBe(WebSocketErrorPhase::ACCEPT)
+                ->and($application->errors[0]->error)->toBe($failure);
+        } else {
+            expect($application->errors)->toBe([]);
+        }
+    })->with(['partial', 'blocked', 'throws']);
+
+    it('reports each failure in active-session cleanup and still closes the socket and announces disconnection', function () {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $codec = new FrameCodec();
+        $failures = [new RuntimeException('fixture detach failed'), new RuntimeException('fixture mark closed failed'),
+            new RuntimeException('fixture socket close failed'), new RuntimeException('fixture disconnect callback failed')];
+        $socket = new ServerScriptedSocket('client', 'local', [
+            new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
+            new SocketReadResult(SocketReadStatus::CLOSED),
+        ], closeFailure: $failures[2]);
+        $delegate = new ConnectionFactory($codec, $options, new MessageAssemblerFactory());
+        $request = new \Componenta\WebSocket\Protocol\Handshake\HandshakeRequest('GET', '/ws', '/ws', []);
+        $handle = $delegate->create($socket, 'client', $request)->application;
+        $connection = $this->createStub(TransportConnectionInterface::class);
+        $connection->method(PropertyHook::get('socket'))->willReturn($socket);
+        $connection->method(PropertyHook::get('application'))->willReturn($handle);
+        $connection->method('setWriteNotifier')->willReturnCallback(static function (?Closure $notifier) use ($failures): void {
+            if ($notifier === null) {
+                throw $failures[0];
+            }
+        });
+        $connection->method('markClosed')->willThrowException($failures[1]);
+        $connections = $this->createStub(ConnectionFactoryInterface::class);
+        $connections->method('create')->willReturn($connection);
+        $invoker = $this->createStub(WebSocketApplicationInvokerInterface::class);
+        $invoker->method('connected')->willReturnCallback(static function (WebSocketApplicationInterface $app, ConnectionInterface $current): bool {
+            $app->connected($current);
+            return true;
+        });
+        $invoker->method('disconnected')->willReturnCallback(static function (WebSocketApplicationInterface $app, ConnectionInterface $current, CloseInfo $close) use ($failures): void {
+            $app->disconnected($current, $close);
+            throw $failures[3];
+        });
+        $invoker->method('failed')->willReturnCallback(static function (WebSocketApplicationInterface $app, WebSocketErrorContextInterface $error): void {
+            $app->failed($error);
+        });
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop, new Handshake($options),
+            $connections, new PendingConnectionFactory($clock), $invoker, serverTestErrorFactory(), $clock);
+        $application = new ServerRuntimeApplication(stopOnDisconnected: true);
+        $application->server = $server;
+        $loop->delay(250, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->connected)->toBe(1)
+            ->and($application->disconnected)->toBe(1)
+            ->and($application->lastClose?->reason)->toBe('Socket closed.')
+            ->and(array_map(static fn (WebSocketErrorContextInterface $e) => $e->error, $application->errors))->toBe($failures)
+            ->and($socket->closed)->toBeTrue()
+            ->and($listener->closed)->toBeTrue();
+        foreach ($application->errors as $error) {
+            expect($error->phase)->toBe(WebSocketErrorPhase::SHUTDOWN)->and($error->connection)->toBe($handle);
+        }
+    });
+
+    it('reports a shutdown close that cannot fit in the remaining queue', function () {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(maxOutgoingBufferSize: 1, heartbeatIntervalMs: 0,
+            selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 100);
+        $socket = new ServerScriptedSocket('client', 'local', [new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake())]);
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop, new Handshake($options),
+            new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()), new PendingConnectionFactory($clock),
+            serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerBackpressureApplication();
+        $application->server = $server;
+        $loop->delay(250, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($application->connected)->toBe(1)
+            ->and($application->disconnected)->toBe(1)
+            ->and($application->lastClose?->reason)->toBe('Unable to queue shutdown close frame.')
+            ->and($application->errors)->toBe([])
+            ->and($socket->closed)->toBeTrue();
+    });
+
+    it('discards an expired pending connection even when its handshake is readable', function () {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(pendingHandshakeTimeoutMs: 100, heartbeatIntervalMs: 0,
+            selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
+        $socket = new ServerScriptedSocket('client', 'local', [new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake())]);
+        $listener = new ServerQueueListener('listener', $socket);
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $pending = $this->createStub(PendingConnectionFactoryInterface::class);
+        $pending->method('create')->willReturn(new PendingConnection($socket, -500.0));
+        $handshake = $this->createMock(HandshakeInterface::class);
+        $handshake->expects($this->never())->method('accept');
+        $server = new Server($options, new ServerBackpressureListenerFactory($listener), $loop, $handshake,
+            new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()), $pending,
+            serverTestApplicationInvoker(), serverTestErrorFactory(), $clock);
+        $application = new ServerRuntimeApplication();
+        $loop->delay(50, fn () => $server->stop());
+
+        $server->run($application);
+
+        expect($socket->closed)->toBeTrue()
+            ->and($socket->written)->toBe('')
+            ->and($application->connected)->toBe(0)
+            ->and($application->errors)->toBe([]);
     });
 
 

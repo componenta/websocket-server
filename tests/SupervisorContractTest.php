@@ -90,4 +90,23 @@ describe('WebSocket supervisor contracts', function () {
             ->and(fn() => new WorkerMessageTarget())->toThrow(InvalidArgumentException::class)
             ->and(fn() => WorkerMessageTarget::worker(''))->toThrow(InvalidArgumentException::class);
     });
+
+    it('does not advertise a full worker as available and validates both capacity fields', function () {
+        $full = new WorkerCapacity(connections: 8, maxConnections: 8);
+
+        expect($full->acceptingConnections)->toBeFalse()
+            ->and(fn () => new WorkerCapacity(connections: -1, maxConnections: 8))->toThrow(InvalidArgumentException::class)
+            ->and(fn () => new WorkerCapacity(connections: 0, maxConnections: 0))->toThrow(InvalidArgumentException::class);
+    });
+
+    it('routes connection and channel messages through distinct target fields', function () {
+        $connection = WorkerMessageTarget::connection('connection-a');
+        $channel = WorkerMessageTarget::channel('news');
+        $now = new DateTimeImmutable('2026-06-07T12:00:00+00:00');
+
+        expect($connection->toArray())->toBe(['workerId' => null, 'connectionId' => 'connection-a', 'userId' => null, 'channel' => null])
+            ->and($channel->toArray())->toBe(['workerId' => null, 'connectionId' => null, 'userId' => null, 'channel' => 'news'])
+            ->and(fn () => new WorkerMessage('', 'deliver', $channel, [], $now))->toThrow(InvalidArgumentException::class)
+            ->and(fn () => new WorkerMessage('message-a', '', $connection, [], $now))->toThrow(InvalidArgumentException::class);
+    });
 });
