@@ -10,9 +10,11 @@ use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Protocol\CloseInitiator;
 use Componenta\WebSocket\Protocol\FragmentStateInterface;
 use Componenta\WebSocket\Protocol\Frame;
+use Componenta\WebSocket\Protocol\FrameCodec;
 use Componenta\WebSocket\Protocol\FrameCodecInterface;
 use Componenta\WebSocket\Protocol\Handshake\HandshakeRequest;
 use Componenta\WebSocket\Protocol\Message;
+use Componenta\WebSocket\Protocol\MessageAssembler;
 use Componenta\WebSocket\Protocol\MessageAssemblerInterface;
 use Componenta\WebSocket\Protocol\Opcode;
 use Componenta\WebSocket\Socket\SocketInterface;
@@ -173,7 +175,7 @@ final class Connection implements TransportConnectionInterface
             $this->buffer .= $bytes;
 
             while (!$this->closed && !$this->peerCloseReceived && !$this->protocolFailed
-                && ($frame = $this->codec->decode($this->buffer, true, $this->maxPayloadSize)) !== null
+                && ($frame = $this->decodeFrame()) !== null
             ) {
                 $message = $this->handleFrame($frame);
                 if ($frame->opcode === Opcode::CLOSE) {
@@ -189,6 +191,15 @@ final class Connection implements TransportConnectionInterface
             $this->receiving = false;
             $this->syncIncomingReservation();
         }
+    }
+
+    private function decodeFrame(): ?Frame
+    {
+        if (!$this->closing && $this->codec instanceof FrameCodec && $this->assembler instanceof MessageAssembler) {
+            return $this->codec->decode($this->buffer, true, $this->maxPayloadSize, $this->assembler);
+        }
+
+        return $this->codec->decode($this->buffer, true, $this->maxPayloadSize);
     }
 
     public function ping(string $payload = ''): SendResult

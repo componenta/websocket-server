@@ -1,5 +1,61 @@
 [
   {
+    "id": "text-final-room",
+    "file": "Protocol/MessageAssembler.php",
+    "original": "if ($remaining === null || $remaining >= $width - strlen($tail[0])) {",
+    "replacement": "if (true) {",
+    "test": "TextMessageTest.php",
+    "filter": "rejects a character that cannot fit"
+  },
+  {
+    "id": "close-before-reporter",
+    "file": "Transport/Server.php",
+    "original": "$this->flushOrWatch($state, $session);\n        $this->reportFailures($state, $session);",
+    "replacement": "$this->reportFailures($state, $session);\n        $this->flushOrWatch($state, $session);",
+    "test": "RevoltServerTest.php",
+    "filter": "sends an error Close on a writable stream"
+  },
+  {
+    "id": "text-frame-prefix",
+    "file": "Protocol/FrameCodec.php",
+    "original": "if ($assembler !== null) {",
+    "replacement": "if (false) {",
+    "test": "TextMessageTest.php",
+    "filter": "rejects invalid text on the first impossible byte"
+  },
+  {
+    "id": "text-fragment-tail",
+    "file": "Protocol/MessageAssembler.php",
+    "original": "$this->textTail . $frame->payload",
+    "replacement": "$frame->payload",
+    "test": "TextMessageTest.php",
+    "filter": "keeps split characters independent"
+  },
+  {
+    "id": "retire-read-error",
+    "file": "Transport/Server.php",
+    "original": "$this->closeConnection($state, $session, CloseInfo::transport($reason),\n                new \\RuntimeException($reason), WebSocketErrorPhase::READ);",
+    "replacement": "$this->fail($state, WebSocketErrorPhase::READ, $connection, new \\RuntimeException($reason));\n            $this->closeConnection($state, $session, CloseInfo::transport($reason));",
+    "test": "RevoltServerTest.php",
+    "filter": "retires a failed socket read"
+  },
+  {
+    "id": "shutdown-transport-reason",
+    "file": "Transport/ShutdownCoordinator.php",
+    "original": "$close($session, CloseInfo::transport($reason), new \\RuntimeException($reason));",
+    "replacement": "$close($session, $session->shutdownCloseInfo(), new \\RuntimeException($reason));",
+    "test": "RevoltServerTest.php",
+    "filter": "preserves a shutdown read failure"
+  },
+  {
+    "id": "internal-close-code",
+    "file": "Transport/Server.php",
+    "original": ": $connection->close(CloseCode::INTERNAL_ERROR, 'Internal server error');",
+    "replacement": ": $connection->close(CloseCode::NORMAL, 'Internal server error');",
+    "test": "ServerConnectionTest.php",
+    "filter": "prevents error callbacks from replacing an input failure"
+  },
+  {
     "id": "heartbeat-remaining-time",
     "file": "Transport/ActiveSession.php",
     "original": "$paused = $this->nowMs() - $this->lastActivityAt;",
@@ -164,7 +220,7 @@
     "file": "Transport/Server.php",
     "original": "$this->closeSocket($state, $listener);\n        foreach ($state->pending() as $session) {",
     "replacement": "foreach ($state->pending() as $session) {",
-    "test": "ServerTest.php",
+    "test": "ServerShutdownTest.php",
     "filter": "closes the listener before draining established connections during shutdown"
   },
   {
@@ -204,7 +260,7 @@
     "file": "Transport/Server.php",
     "original": "if ($connection->needsWrite && !$session->processingInput) {",
     "replacement": "if ($connection->needsWrite) {",
-    "test": "ServerTest.php",
+    "test": "ServerConnectionTest.php",
     "filter": "registers a writer for a reply only if the immediate flush leaves queued bytes"
   },
   {
@@ -228,7 +284,7 @@
     "file": "Transport/Server.php",
     "original": "throw new \\RuntimeException($read->reason ?? 'Unable to read WebSocket handshake.');",
     "replacement": "$this->discardPending($state, $session);\n                return;",
-    "test": "ServerTest.php",
+    "test": "ServerAdmissionTest.php",
     "filter": "reports pending socket read errors without treating an ordinary peer disconnect as a failure"
   },
   {
@@ -258,9 +314,9 @@
   {
     "id": "shutdown-read-error",
     "file": "Transport/ShutdownCoordinator.php",
-    "original": "} elseif ($input->status === SocketReadStatus::ERROR) {\n                    $reason = $input->reason ?? 'Unable to read during WebSocket shutdown.';\n                    $report($session, new \\RuntimeException($reason));\n                    $close($session, CloseInfo::transport($reason));\n                    return true;\n                } elseif ($input->status === SocketReadStatus::CLOSED) {\n                    $close($session, CloseInfo::transport($input->reason ?? 'Socket closed during shutdown.'));\n                    return true;\n                }",
+    "original": "} elseif ($input->status === SocketReadStatus::ERROR) {\n                    $reason = $input->reason ?? 'Unable to read during WebSocket shutdown.';\n                    $close($session, CloseInfo::transport($reason), new \\RuntimeException($reason));\n                    return true;\n                } elseif ($input->status === SocketReadStatus::CLOSED) {\n                    $close($session, CloseInfo::transport($input->reason ?? 'Socket closed during shutdown.'));\n                    return true;\n                }",
     "replacement": "} elseif ($input->status === SocketReadStatus::ERROR || $input->status === SocketReadStatus::CLOSED) {\n                    $close($session, CloseInfo::transport($input->reason ?? 'Socket closed during shutdown.'));\n                    return true;\n                }",
-    "test": "ServerTest.php",
+    "test": "ServerShutdownTest.php",
     "filter": "reports read errors during shutdown and continues draining the other sessions"
   },
   {
@@ -268,7 +324,7 @@
     "file": "Transport/Server.php",
     "original": "try {\n            $handle = $connection instanceof TransportConnectionInterface ? $connection->application : $connection;\n            $this->applications->failed($state->application, $this->errors->create($phase, $handle, $error));\n        } catch (\\Throwable) {\n            // Error reporting is best effort. A broken reporter must not\n            // interrupt resource cleanup or the other connections.\n        }",
     "replacement": "$handle = $connection instanceof TransportConnectionInterface ? $connection->application : $connection;\n        $this->applications->failed($state->application, $this->errors->create($phase, $handle, $error));",
-    "test": "ServerTest.php",
+    "test": "ServerConnectionTest.php",
     "filter": "isolates an error context factory failure from other active connections"
   },
   {
@@ -284,7 +340,7 @@
     "file": "Transport/Server.php",
     "original": "try {\n            $completed = $session->processInput(fn () => $this->applications->connected($state->application, $session->application));\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }\n        if (!$completed && $this->closeAfterFailedInvocation($state, $session)) {",
     "replacement": "if (!$this->applications->connected($state->application, $session->application) && $this->closeAfterFailedInvocation($state, $session)) {",
-    "test": "ServerTest.php",
+    "test": "ServerConnectionTest.php",
     "filter": "isolates an exception from a custom application invoker and reports the application phase"
   },
   {
@@ -292,7 +348,7 @@
     "file": "Transport/Server.php",
     "original": "try {\n            $completed = $this->applications->received($state->application, $session->application, $message);\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }",
     "replacement": "$completed = $this->applications->received($state->application, $session->application, $message);",
-    "test": "ServerTest.php",
+    "test": "ServerConnectionTest.php",
     "filter": "isolates an exception from a custom application invoker and reports the application phase"
   }
 ]

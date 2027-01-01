@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Componenta\WebSocket\Transport;
 
 use Componenta\Clock\MonotonicClockInterface;
+use Componenta\WebSocket\Application\Error\WebSocketErrorPhase;
 use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Connection\TransportConnectionInterface;
 use Componenta\WebSocket\Protocol\CloseCode;
@@ -22,6 +23,8 @@ final class ActiveSession
     private ?float $queuedPingAt = null;
     private ?float $sentPingAt = null;
     private bool $shutdownInitiated = false;
+    /** @var list<array{WebSocketErrorPhase, \Throwable}> */
+    private array $failures = [];
 
     public function __construct(
         public readonly TransportConnectionInterface $connection,
@@ -53,6 +56,42 @@ final class ActiveSession
     public function announce(): void
     {
         $this->announced = true;
+    }
+
+    public function recordFailure(WebSocketErrorPhase $phase, \Throwable $error): void
+    {
+        $this->failures[] = [$phase, $error];
+    }
+
+    /** @return list<array{WebSocketErrorPhase, \Throwable}> */
+    public function takeFailures(): array
+    {
+        $failures = $this->failures;
+        $this->failures = [];
+        return $failures;
+    }
+
+    /** Finish every cleanup step before an application error reporter can suspend. */
+    public function retire(CloseInfo $close): void
+    {
+        foreach ($this->watchers->cancelAll() as $error) {
+            $this->recordFailure(WebSocketErrorPhase::SHUTDOWN, $error);
+        }
+        try {
+            $this->connection->setWriteNotifier(null);
+        } catch (\Throwable $error) {
+            $this->recordFailure(WebSocketErrorPhase::SHUTDOWN, $error);
+        }
+        try {
+            $this->connection->markClosed($close);
+        } catch (\Throwable $error) {
+            $this->recordFailure(WebSocketErrorPhase::SHUTDOWN, $error);
+        }
+        try {
+            $this->connection->socket->close();
+        } catch (\Throwable $error) {
+            $this->recordFailure(WebSocketErrorPhase::SHUTDOWN, $error);
+        }
     }
 
     private function nowMs(): float

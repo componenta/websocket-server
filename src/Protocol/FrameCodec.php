@@ -60,6 +60,7 @@ final class FrameCodec implements FrameCodecInterface
         string &$buffer,
         bool $expectMasked = true,
         int $maxPayloadSize = 1_048_576,
+        ?MessageAssembler $assembler = null,
     ): ?Frame {
         $bufferLength = strlen($buffer);
 
@@ -158,7 +159,19 @@ final class FrameCodec implements FrameCodecInterface
 
         $maskLength = $masked ? 4 : 0;
 
-        if ($bufferLength - $offset - $maskLength < $payloadLength) {
+        $available = $bufferLength - $offset - $maskLength;
+        if ($available < $payloadLength) {
+            if ($assembler !== null) {
+                $checked = $assembler->partialTextOffset($opcode, $payloadLength);
+                if ($checked !== null) {
+                    $part = substr($buffer, $offset + $maskLength + $checked);
+                    if ($masked && $part !== '') {
+                        $key = substr($buffer, $offset, 4);
+                        $part = $this->mask($part, substr($key . $key, $checked % 4, 4));
+                    }
+                    $assembler->checkPartialText($part, $final ? $payloadLength - max(0, $available) : null);
+                }
+            }
             return null;
         }
 
@@ -183,7 +196,7 @@ final class FrameCodec implements FrameCodecInterface
     private function outgoingLength(Frame $frame): int
     {
         $length = strlen($frame->payload);
-        if ($frame->opcode->isControl() && (!$frame->final || $length > 125)) {
+        if ((!$frame->final || $length > 125) && $frame->opcode->isControl()) {
             throw new \InvalidArgumentException('WebSocket control frames must be final and carry at most 125 bytes.');
         }
 
