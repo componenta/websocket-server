@@ -28,8 +28,10 @@ final class MessageAssembler implements MessageAssemblerInterface, FragmentState
 
     public function push(Frame $frame): ?Message
     {
-        $this->checkedBytes = 0;
-        $this->partialTail = null;
+        if ($this->partialTail !== null) {
+            $this->checkedBytes = 0;
+            $this->partialTail = null;
+        }
 
         return match ($frame->opcode) {
             Opcode::TEXT,
@@ -109,7 +111,7 @@ final class MessageAssembler implements MessageAssemblerInterface, FragmentState
 
     private function assertPayloadSize(int $frameSize): void
     {
-        if ($frameSize > $this->maxMessagePayloadSize - $this->bufferedBytes) {
+        if ($frameSize > $this->maxMessagePayloadSize - strlen($this->fragmentPayload)) {
             throw new ProtocolException(
                 'WebSocket message payload exceeds configured maximum size.',
                 CloseCode::PAYLOAD_TOO_LARGE,

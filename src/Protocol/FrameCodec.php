@@ -196,7 +196,7 @@ final class FrameCodec implements FrameCodecInterface
     private function outgoingLength(Frame $frame): int
     {
         $length = strlen($frame->payload);
-        if ($frame->opcode->isControl() && (!$frame->final || $length > 125)) {
+        if ((!$frame->final || $length > 125) && $frame->opcode->isControl()) {
             throw new \InvalidArgumentException('WebSocket control frames must be final and carry at most 125 bytes.');
         }
 

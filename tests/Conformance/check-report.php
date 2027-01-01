@@ -23,10 +23,19 @@ $strict = 0;
 $nonStrict = 0;
 $informational = 0;
 $failures = [];
+// These cases require detecting invalid UTF-8 before the frame or message ends.
+$earlyTextCases = ['6.4.1', '6.4.2', '6.4.3', '6.4.4'];
+$missing = array_diff($earlyTextCases, array_keys($cases));
+if ($missing !== []) {
+    fwrite(STDERR, 'Missing UTF-8 cases: ' . implode(', ', $missing) . "\n");
+    exit(1);
+}
+
 foreach ($cases as $case => $result) {
     $behavior = $result['behavior'] ?? null;
     $closing = $result['behaviorClose'] ?? null;
-    if (!in_array($behavior, ['OK', 'NON-STRICT', 'INFORMATIONAL'], true)
+    if ((in_array($case, $earlyTextCases, true) && ($behavior !== 'OK' || $closing !== 'OK'))
+        || !in_array($behavior, ['OK', 'NON-STRICT', 'INFORMATIONAL'], true)
         || !in_array($closing, ['OK', 'INFORMATIONAL'], true)
     ) {
         $failures[] = sprintf('%s: behavior=%s close=%s code=%s',
