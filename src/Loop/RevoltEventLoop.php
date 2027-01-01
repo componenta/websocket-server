@@ -268,16 +268,13 @@ final class RevoltEventLoop implements CooperativeEventLoopInterface
         }
 
         $run->deferred = $this->driver->defer(function () use ($run): void {
-            $this->dispatch($run, function () use ($run): void {
-                $ready = $this->deferred->count();
-                while ($ready-- > 0 && !$run->stopped) {
-                    ($this->deferred->dequeue())();
-                }
-            });
             $run->deferred = null;
-            if ($this->run === $run) {
+            $this->dispatch($run, function () use ($run): void {
+                // The callback can suspend until another defer on this loop resumes it.
+                $callback = $this->deferred->dequeue();
                 $this->scheduleDeferred($run);
-            }
+                $callback();
+            });
         });
     }
 

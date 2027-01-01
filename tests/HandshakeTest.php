@@ -153,6 +153,19 @@ describe('WebSocket handshake', function () {
         'early bytes' => ['', "\x81\x80mask"],
     ]);
 
+    it('rejects invalid upgrade fields before evaluating Expect', function (string $field, string $value) {
+        $response = (new Handshake(new WebSocketOptions()))->accept(
+            webSocketHandshakeRequest(headers: [$field => $value, 'Expect' => '100-continue']),
+        );
+
+        expect($response->status)->toBe(400)
+            ->and($response->response)->toStartWith("HTTP/1.1 400 ");
+    })->with([
+        [Header::CONNECTION, 'Upgrade, invalid token'],
+        [Header::UPGRADE, 'websocket, chat/'],
+        [Header::SEC_WEBSOCKET_KEY, 'invalid'],
+    ]);
+
     it('declines unsupported HTTP expectations before switching a bodyless request', function (string $expectation) {
         $response = (new Handshake(new WebSocketOptions()))->accept(
             webSocketHandshakeRequest(headers: ['Expect' => $expectation]),

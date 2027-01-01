@@ -13,6 +13,7 @@ on:
       - 'composer.json'
       - 'phpbench.json.dist'
       - 'benchmarks/**'
+      - 'tools/phpbench/**'
       - '.github/workflows/benchmark.yml'
 
 permissions:
@@ -52,6 +53,8 @@ jobs:
           [[ "$CHECKPOINT" =~ ^[0-9a-f]{40}$ ]]
           git worktree add --detach "$RUNNER_TEMP/checkpoint" "$CHECKPOINT"
           composer install --no-interaction --prefer-dist
+          composer validate --strict --working-dir=tools/phpbench
+          composer install --working-dir=tools/phpbench --no-interaction --prefer-dist
       - name: Run PHPBench baseline and current revision
         shell: bash
         run: |
@@ -59,14 +62,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/performance"
           export WEBSOCKET_BENCH_SOURCE="$RUNNER_TEMP/baseline/src"
           php -r 'require "benchmarks/bootstrap.php"; echo (new ReflectionClass(Componenta\WebSocket\Protocol\FrameCodec::class))->getFileName(), PHP_EOL;'
-          vendor/bin/phpbench run --group=comparative --tag=baseline --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/baseline.txt"
+          vendor/phpbench-tools/bin/phpbench run --group=comparative --tag=baseline --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/baseline.txt"
           export WEBSOCKET_BENCH_SOURCE="$PWD/src"
           php -r 'require "benchmarks/bootstrap.php"; echo (new ReflectionClass(Componenta\WebSocket\Protocol\FrameCodec::class))->getFileName(), PHP_EOL;'
-          vendor/bin/phpbench run --group=comparative --tag=head --ref=baseline --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/comparison.txt"
+          vendor/phpbench-tools/bin/phpbench run --group=comparative --tag=head --ref=baseline --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/comparison.txt"
           # Compare only the hot paths affected by the latest optimization work.
           filter='ConnectionLifecycleBench|ConnectionBench|HandshakeBench|FrameCodecBench'
           export WEBSOCKET_BENCH_SOURCE="$RUNNER_TEMP/checkpoint/src"
-          vendor/bin/phpbench run --group=comparative --filter="$filter" --tag=checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/checkpoint.txt"
+          vendor/phpbench-tools/bin/phpbench run --group=comparative --filter="$filter" --tag=checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/checkpoint.txt"
           workspace="$PWD"
           (
             cd "$RUNNER_TEMP/checkpoint"
@@ -74,14 +77,14 @@ jobs:
             mkdir -p .phpbench
             ln -s "$workspace/.phpbench/storage" .phpbench/storage
             export WEBSOCKET_BENCH_SOURCE="$PWD/src"
-            vendor/bin/phpbench run --group=checkpoint-runtime --tag=deadline_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/deadline-checkpoint.txt"
-            vendor/bin/phpbench run --group=network --tag=network_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/network-checkpoint.txt"
+            vendor/phpbench-tools/bin/phpbench run --group=checkpoint-runtime --tag=deadline_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/deadline-checkpoint.txt"
+            vendor/phpbench-tools/bin/phpbench run --group=network --tag=network_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/network-checkpoint.txt"
           )
           export WEBSOCKET_BENCH_SOURCE="$PWD/src"
-          vendor/bin/phpbench run --group=checkpoint-runtime --tag=deadline_head --ref=deadline_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/deadline-comparison.txt"
-          vendor/bin/phpbench run --group=comparative --filter="$filter" --tag=checkpoint_head --ref=checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/checkpoint-comparison.txt"
-          vendor/bin/phpbench run --group=runtime --tag=runtime --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/runtime.txt"
-          vendor/bin/phpbench run --group=network --tag=network --ref=network_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/network.txt"
+          vendor/phpbench-tools/bin/phpbench run --group=checkpoint-runtime --tag=deadline_head --ref=deadline_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/deadline-comparison.txt"
+          vendor/phpbench-tools/bin/phpbench run --group=comparative --filter="$filter" --tag=checkpoint_head --ref=checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/checkpoint-comparison.txt"
+          vendor/phpbench-tools/bin/phpbench run --group=runtime --tag=runtime --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/runtime.txt"
+          vendor/phpbench-tools/bin/phpbench run --group=network --tag=network --ref=network_checkpoint --report=aggregate --no-ansi | tee "$RUNNER_TEMP/performance/network.txt"
           cp -r .phpbench/storage "$RUNNER_TEMP/performance/storage"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -28,20 +28,22 @@
             ]
         },
         "branch-alias": {
-            "dev-main": "2.0.x-dev",
-            "dev-dev": "2.0.x-dev"
+            "dev-main": "2.1.x-dev",
+            "dev-dev": "2.1.x-dev"
         }
     },
     "require-dev": {
         "pestphp/pest": "^4.3 || ^5.5",
-        "phpbench/phpbench": "^1.7",
         "revolt/event-loop": "^1.0"
     },
     "suggest": {
         "revolt/event-loop": "^1.0 enables the optional RevoltEventLoop adapter"
     },
     "scripts": {
-        "bench": "phpbench run --report=aggregate"
+        "bench": [
+            "@composer install --working-dir=tools/phpbench --no-interaction --prefer-dist @no_additional_args",
+            "@php vendor/phpbench-tools/bin/phpbench run --report=aggregate"
+        ]
     },
     "config": {
         "allow-plugins": {

@@ -14,6 +14,8 @@ final class ServerRunState
     private array $pending = [];
     /** @var array<int|string, ActiveSession> */
     private array $active = [];
+    /** @var list<\Closure(): void>|null */
+    private ?array $shutdownNotifications = null;
 
     public readonly SessionWatchers $watchers;
     public readonly BufferBudget $outgoingBudget;
@@ -32,6 +34,28 @@ final class ServerRunState
     public function pendingCount(): int
     {
         return count($this->pending);
+    }
+
+    public function beginShutdown(): void
+    {
+        $this->shutdownNotifications = [];
+    }
+
+    public function notify(\Closure $callback): void
+    {
+        if ($this->shutdownNotifications === null) {
+            $callback();
+            return;
+        }
+        $this->shutdownNotifications[] = $callback;
+    }
+
+    /** @return list<\Closure(): void> */
+    public function takeShutdownNotifications(): array
+    {
+        $callbacks = $this->shutdownNotifications ?? [];
+        $this->shutdownNotifications = null;
+        return $callbacks;
     }
 
     /** @phpstan-impure Application callbacks can change the active set. */

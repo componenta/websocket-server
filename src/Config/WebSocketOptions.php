@@ -131,27 +131,28 @@ final readonly class WebSocketOptions implements WebSocketOptionsInterface
 
     public static function fromConfig(Config $config): self
     {
+        $defaults = new self();
         return new self(
-            host: $config->string(ConfigKey::HOST, '127.0.0.1'),
-            port: $config->int(ConfigKey::PORT, 8080),
-            path: $config->string(ConfigKey::PATH, '/ws'),
-            allowedOrigins: self::normalizeOrigins($config->array(ConfigKey::ALLOWED_ORIGINS, ['*'])),
-            maxFramePayloadSize: $config->int(ConfigKey::MAX_FRAME_PAYLOAD_SIZE, 1_048_576),
-            maxMessagePayloadSize: $config->int(ConfigKey::MAX_MESSAGE_PAYLOAD_SIZE, 1_048_576),
-            maxOutgoingBufferSize: $config->int(ConfigKey::MAX_OUTGOING_BUFFER_SIZE, 4_194_304),
-            maxPendingHandshakeBytes: $config->int(ConfigKey::MAX_PENDING_HANDSHAKE_BYTES, 8192),
-            pendingHandshakeTimeoutMs: $config->int(ConfigKey::PENDING_HANDSHAKE_TIMEOUT_MS, 10_000),
-            maxPendingConnections: $config->int(ConfigKey::MAX_PENDING_CONNECTIONS, 128),
-            heartbeatIntervalMs: $config->int(ConfigKey::HEARTBEAT_INTERVAL_MS, 30_000),
-            pongTimeoutMs: $config->int(ConfigKey::PONG_TIMEOUT_MS, 10_000),
-            idleTimeoutMs: $config->int(ConfigKey::IDLE_TIMEOUT_MS, 0),
-            shutdownDrainTimeoutMs: $config->int(ConfigKey::SHUTDOWN_DRAIN_TIMEOUT_MS, 1_000),
-            maxConnections: $config->int(ConfigKey::MAX_CONNECTIONS, 1024),
-            selectTimeoutUsec: $config->int(ConfigKey::SELECT_TIMEOUT_USEC, 200_000),
-            backlog: $config->int(ConfigKey::BACKLOG, 128),
-            closeHandshakeTimeoutMs: $config->int(ConfigKey::CLOSE_HANDSHAKE_TIMEOUT_MS, 5_000),
-            maxTotalOutgoingBufferSize: $config->int(ConfigKey::MAX_TOTAL_OUTGOING_BUFFER_SIZE, 67_108_864),
-            maxTotalIncomingBufferSize: $config->int(ConfigKey::MAX_TOTAL_INCOMING_BUFFER_SIZE, 67_108_864),
+            host: $config->string(ConfigKey::HOST, $defaults->host),
+            port: $config->int(ConfigKey::PORT, $defaults->port),
+            path: $config->string(ConfigKey::PATH, $defaults->path),
+            allowedOrigins: self::normalizeOrigins($config->array(ConfigKey::ALLOWED_ORIGINS, $defaults->allowedOrigins)),
+            maxFramePayloadSize: $config->int(ConfigKey::MAX_FRAME_PAYLOAD_SIZE, $defaults->maxFramePayloadSize),
+            maxMessagePayloadSize: $config->int(ConfigKey::MAX_MESSAGE_PAYLOAD_SIZE, $defaults->maxMessagePayloadSize),
+            maxOutgoingBufferSize: $config->int(ConfigKey::MAX_OUTGOING_BUFFER_SIZE, $defaults->maxOutgoingBufferSize),
+            maxPendingHandshakeBytes: $config->int(ConfigKey::MAX_PENDING_HANDSHAKE_BYTES, $defaults->maxPendingHandshakeBytes),
+            pendingHandshakeTimeoutMs: $config->int(ConfigKey::PENDING_HANDSHAKE_TIMEOUT_MS, $defaults->pendingHandshakeTimeoutMs),
+            maxPendingConnections: $config->int(ConfigKey::MAX_PENDING_CONNECTIONS, $defaults->maxPendingConnections),
+            heartbeatIntervalMs: $config->int(ConfigKey::HEARTBEAT_INTERVAL_MS, $defaults->heartbeatIntervalMs),
+            pongTimeoutMs: $config->int(ConfigKey::PONG_TIMEOUT_MS, $defaults->pongTimeoutMs),
+            idleTimeoutMs: $config->int(ConfigKey::IDLE_TIMEOUT_MS, $defaults->idleTimeoutMs),
+            shutdownDrainTimeoutMs: $config->int(ConfigKey::SHUTDOWN_DRAIN_TIMEOUT_MS, $defaults->shutdownDrainTimeoutMs),
+            maxConnections: $config->int(ConfigKey::MAX_CONNECTIONS, $defaults->maxConnections),
+            selectTimeoutUsec: $config->int(ConfigKey::SELECT_TIMEOUT_USEC, $defaults->selectTimeoutUsec),
+            backlog: $config->int(ConfigKey::BACKLOG, $defaults->backlog),
+            closeHandshakeTimeoutMs: $config->int(ConfigKey::CLOSE_HANDSHAKE_TIMEOUT_MS, $defaults->closeHandshakeTimeoutMs),
+            maxTotalOutgoingBufferSize: $config->int(ConfigKey::MAX_TOTAL_OUTGOING_BUFFER_SIZE, $defaults->maxTotalOutgoingBufferSize),
+            maxTotalIncomingBufferSize: $config->int(ConfigKey::MAX_TOTAL_INCOMING_BUFFER_SIZE, $defaults->maxTotalIncomingBufferSize),
         );
     }
 

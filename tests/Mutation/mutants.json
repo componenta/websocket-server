@@ -1,5 +1,45 @@
 [
   {
+    "id": "deferred-suspension",
+    "file": "Loop/RevoltEventLoop.php",
+    "original": "$this->scheduleDeferred($run);\n                $callback();",
+    "replacement": "$callback();\n                $this->scheduleDeferred($run);",
+    "test": "EventLoopContractTest.php",
+    "filter": "lets deferred work resume"
+  },
+  {
+    "id": "live-assembler-owner",
+    "file": "Connection/Connection.php",
+    "original": "if ((self::$assemblerOwners[$assembler] ?? null)?->get() !== null) {",
+    "replacement": "if (false) {",
+    "test": "AssemblerAuditTest.php",
+    "filter": "allows only one live connection"
+  },
+  {
+    "id": "shutdown-before-disconnect",
+    "file": "Transport/Server.php",
+    "original": "$state->beginShutdown();",
+    "replacement": "// Mutation: announce each close before releasing the next socket.",
+    "test": "RevoltServerTest.php",
+    "filter": "releases all sockets on shutdown"
+  },
+  {
+    "id": "application-error-ownership",
+    "file": "Transport/Server.php",
+    "original": "? $applications->forServer() : $applications;",
+    "replacement": "? $applications : $applications;",
+    "test": "ServerConnectionTest.php",
+    "filter": "reports the original input error before a synchronous close registration failure"
+  },
+  {
+    "id": "late-protocol-failure",
+    "file": "Connection/Connection.php",
+    "original": "if ($this->closed) {\n            return SendResult::rejected('Connection is closed.', $this->queuedBytes);\n        }\n        $this->protocolFailed = true;",
+    "replacement": "$this->protocolFailed = true;",
+    "test": "AssemblerAuditTest.php",
+    "filter": "allows only one live connection"
+  },
+  {
     "id": "text-final-room",
     "file": "Protocol/MessageAssembler.php",
     "original": "if ($remaining === null || $remaining >= $width - strlen($tail[0])) {",

@@ -41,9 +41,36 @@ final readonly class ShutdownCoordinator
         } elseif ($timeoutMs > 0) {
             $this->drainSynchronously($state, $deadline, $close);
         }
+    }
 
-        foreach ($state->active() as $session) {
-            $close($session, $session->shutdownCloseInfo());
+    /**
+     * All sockets are retired before entering any application callback. On a
+     * cooperative loop start each callback independently and let the host own
+     * any suspended continuations after the last callback has started.
+     * @param list<\Closure(): void> $callbacks
+     */
+    public function notify(array $callbacks, ?EventLoopInterface $loop): void
+    {
+        if ($callbacks === []) {
+            return;
+        }
+        try {
+            if ($loop !== null) {
+                foreach (array_keys($callbacks) as $index) {
+                    $loop->defer(static function () use (&$callbacks, $index): void {
+                        $callback = $callbacks[$index];
+                        unset($callbacks[$index]);
+                        $callback();
+                    });
+                }
+                $loop->defer($loop->stop(...));
+                $loop->run();
+            }
+        } finally {
+            // Synchronous loop, or notifications left after a scheduler failure.
+            foreach ($callbacks as $callback) {
+                $callback();
+            }
         }
     }
 

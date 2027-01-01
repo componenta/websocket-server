@@ -494,12 +494,17 @@ it('preserves a shutdown read failure when its reporter outlives the drain deadl
         ->and($app->closed['/ws?drain'][0]->reason)->toBe('Shutdown read failed.');
 });
 
-it('sends an error Close on a writable stream while the read reporter is suspended', function (int $code): void {
+it('sends an error Close on a writable stream while the reporter is suspended', function (
+    string $stage, int $code, WebSocketErrorPhase $phase,
+): void {
     [$server, $address] = revoltTestServer(new WebSocketOptions(
         maxOutgoingBufferSize: 32, heartbeatIntervalMs: 0, closeHandshakeTimeoutMs: 150, shutdownDrainTimeoutMs: 0,
     ));
     $waiting = null;
+    $failure = static fn () => throw new RuntimeException('Handler failed.');
     $app = new RevoltTestApplication(
+        onConnect: $stage === 'connected' ? $failure : null,
+        onMessage: $stage === 'received' ? $failure : null,
         onFailure: static function () use (&$waiting): void { suspendRevoltHandler($waiting); },
     );
     EventLoop::defer(static fn () => $server->run($app));
@@ -507,16 +512,16 @@ it('sends an error Close on a writable stream while the read reporter is suspend
     try {
         $peer = new RevoltTestPeer($address, 'bad');
         $peer->awaitUpgrade();
-        if ($code === CloseCode::INVALID_PAYLOAD_DATA) {
-            $peer->send(Opcode::TEXT, "\x80");
-        } else {
+        if ($stage === 'Pong overflow') {
             $peer->send(Opcode::PING, str_repeat('p', 32));
+        } elseif ($stage !== 'connected') {
+            $peer->send(Opcode::TEXT, $stage === 'received' ? 'message' : "\x80");
         }
         awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
         $close = $peer->awaitFrame();
         expect($close->opcode)->toBe(Opcode::CLOSE)
             ->and(unpack('n', $close->payload)[1])->toBe($code)
-            ->and($app->errors[0]->phase)->toBe(WebSocketErrorPhase::READ);
+            ->and($app->errors[0]->phase)->toBe($phase);
     } finally {
         $waiting?->resume();
         $server->stop();
@@ -525,7 +530,12 @@ it('sends an error Close on a writable stream while the read reporter is suspend
     }
     expect($app->errors)->toHaveCount(1)
         ->and($app->closed['/ws?bad'])->toHaveCount(1);
-})->with(['invalid text' => CloseCode::INVALID_PAYLOAD_DATA, 'Pong overflow' => CloseCode::INTERNAL_ERROR]);
+})->with([
+    ['invalid text', CloseCode::INVALID_PAYLOAD_DATA, WebSocketErrorPhase::READ],
+    ['Pong overflow', CloseCode::INTERNAL_ERROR, WebSocketErrorPhase::READ],
+    ['connected', CloseCode::INTERNAL_ERROR, WebSocketErrorPhase::APPLICATION],
+    ['received', CloseCode::INTERNAL_ERROR, WebSocketErrorPhase::APPLICATION],
+]);
 
 it('isolates a failed control write before suspending its error reporter', function (bool $ping): void {
     $failure = new RuntimeException('Control frame encoder failed.');
@@ -564,6 +574,48 @@ it('isolates a failed control write before suspending its error reporter', funct
     }
     expect($app->closed['/ws?first'])->toHaveCount(1);
 })->with(['Ping' => true, 'idle Close' => false]);
+
+it('releases all sockets on shutdown even when the first disconnect suspends', function (int $timeout): void {
+    [$server, $address] = revoltTestServer(new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: $timeout));
+    $connections = [];
+    $waiting = null;
+    $returned = false;
+    $app = new RevoltTestApplication(
+        onConnect: static function (ConnectionInterface $connection) use (&$connections): void {
+            $connections[] = $connection;
+        },
+        onDisconnect: static function (ConnectionInterface $connection) use (&$waiting): void {
+            if ($connection->request->target === '/ws?a') {
+                suspendRevoltHandler($waiting);
+            }
+        },
+    );
+    EventLoop::defer(static function () use ($server, $app, &$returned): void {
+        $server->run($app);
+        $returned = true;
+    });
+    $a = $b = null;
+    try {
+        $a = new RevoltTestPeer($address, 'a');
+        $a->awaitUpgrade();
+        $b = new RevoltTestPeer($address, 'b');
+        $b->awaitUpgrade();
+        $server->stop();
+        awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
+        expect(array_column($connections, 'state'))->toBe([ConnectionState::CLOSED, ConnectionState::CLOSED]);
+        awaitRevoltTestResult(static function () use (&$returned): ?bool { return $returned ?: null; });
+        expect($app->closed['/ws?b'])->toHaveCount(1);
+    } finally {
+        $waiting?->resume();
+        $a?->close();
+        $b?->close();
+        $server->stop();
+        EventLoop::run();
+    }
+    expect($app->closed['/ws?a'])->toHaveCount(1)
+        ->and($app->closed['/ws?b'])->toHaveCount(1)
+        ->and($app->errors)->toBe([]);
+})->with(['without waiting' => 0, 'unacknowledged closes' => 50]);
 
 it('lets the shared scheduler tick while draining and closes a suspended session once', function (bool $acknowledge) {
     [$server, $address] = revoltTestServer(new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 175));

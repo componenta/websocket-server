@@ -21,32 +21,26 @@ final readonly class Handshake implements HandshakeInterface
         $request = $this->parse($rawRequest);
 
         if ($request === null) {
-            return $this->reject(400, 'Bad Request');
+            return HandshakeResponse::reject(400, 'Bad Request');
         }
 
         if ($request->method !== 'GET') {
-            return $this->reject(405, 'Method Not Allowed', $request, ['Allow' => 'GET']);
+            return HandshakeResponse::reject(405, 'Method Not Allowed', $request, ['Allow' => 'GET']);
         }
 
         if ($request->path !== $this->options->path) {
-            return $this->reject(404, 'Not Found', $request);
+            return HandshakeResponse::reject(404, 'Not Found', $request);
         }
 
         $headers = $request->headers;
 
-        // This endpoint accepts no request body and cannot honor expectations
-        // such as 100-continue before switching protocols (RFC 9110 §7.8).
-        if (isset($headers['expect']) && trim($headers['expect'], " \t,") !== '') {
-            return $this->reject(417, 'Expectation Failed', $request);
-        }
-
         $offerError = HandshakeOfferValidator::error($headers);
         if ($offerError !== null) {
-            return $this->reject(400, $offerError, $request);
+            return HandshakeResponse::reject(400, $offerError, $request);
         }
 
         if (($headers['sec-websocket-version'] ?? '') !== '13') {
-            return $this->reject(426, 'Upgrade Required', $request, [
+            return HandshakeResponse::reject(426, 'Upgrade Required', $request, [
                 Header::CONNECTION => 'Upgrade, close',
                 Header::UPGRADE => 'websocket',
                 Header::SEC_WEBSOCKET_VERSION => '13',
@@ -56,13 +50,18 @@ final readonly class Handshake implements HandshakeInterface
         $key = $headers['sec-websocket-key'] ?? null;
 
         if (!$this->isValidKey($key)) {
-            return $this->reject(400, 'Invalid WebSocket key', $request);
+            return HandshakeResponse::reject(400, 'Invalid WebSocket key', $request);
         }
 
         $origin = $headers['origin'] ?? null;
 
         if ($origin !== null && !$this->originAllowed($origin)) {
-            return $this->reject(403, 'Forbidden origin', $request);
+            return HandshakeResponse::reject(403, 'Forbidden origin', $request);
+        }
+
+        // Check expectations only for an otherwise valid upgrade (RFC 9110 §7.8).
+        if (isset($headers['expect']) && trim($headers['expect'], " \t,") !== '') {
+            return HandshakeResponse::reject(417, 'Expectation Failed', $request);
         }
 
         $accept = base64_encode(sha1($key . self::ACCEPT_SALT, true));
@@ -177,32 +176,6 @@ final readonly class Handshake implements HandshakeInterface
 
         return filter_var($match[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false
             || preg_match('/\Av[0-9a-f]+\.[a-z0-9._~!$&\'()*+,;=:-]+\z/i', $match[1]) === 1;
-    }
-
-    /**
-     * @param array<string, string> $headers
-     */
-    private function reject(
-        int $status,
-        string $reason,
-        ?HandshakeRequest $request = null,
-        array $headers = [],
-    ): HandshakeResponse {
-        $body = $reason . "\n";
-        $statusLine = sprintf('HTTP/1.1 %d %s', $status, $reason);
-        $responseHeaders = [
-            Header::CONNECTION => 'close',
-            Header::CONTENT_TYPE => 'text/plain; charset=utf-8',
-            Header::CONTENT_LENGTH => (string) strlen($body),
-            ...$headers,
-        ];
-        $response = $statusLine . "\r\n";
-
-        foreach ($responseHeaders as $name => $value) {
-            $response .= $name . ': ' . $value . "\r\n";
-        }
-
-        return new HandshakeResponse(false, $status, $response . "\r\n" . $body, $request);
     }
 
     private function isValidKey(?string $key): bool

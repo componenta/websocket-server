@@ -38,6 +38,7 @@ jobs:
         run: composer update --no-interaction --prefer-dist --prefer-lowest --prefer-stable
       - if: matrix.dependencies == 'current'
         run: composer install --no-interaction --prefer-dist
+      - run: composer audit --locked
       - run: find src tests benchmarks -type f -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: vendor/bin/pest
       - name: Check that the default install needs no Revolt dependency

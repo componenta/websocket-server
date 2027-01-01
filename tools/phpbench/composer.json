@@ -1,0 +1,12 @@
+{
+    "name": "componenta/websocket-benchmarks",
+    "description": "Isolated PHPBench installation for WebSocket Server benchmarks",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "phpbench/phpbench": "^1.7"
+    },
+    "config": {
+        "vendor-dir": "../../vendor/phpbench-tools"
+    }
+}
