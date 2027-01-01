@@ -12,13 +12,12 @@ use Componenta\WebSocket\Connection\ConnectionFactory;
 use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
 use Componenta\Clock\MonotonicClock;
-use Componenta\WebSocket\Loop\SelectEventLoop;
 use Componenta\WebSocket\Protocol\FrameCodec;
 use Componenta\WebSocket\Protocol\Handshake\Handshake;
 use Componenta\WebSocket\Protocol\Message;
 use Componenta\WebSocket\Protocol\MessageAssemblerFactory;
 use Componenta\WebSocket\Socket\StreamSocketListenerFactory;
-use Componenta\WebSocket\Socket\StreamSocketSelector;
+use Componenta\WebSocket\Tests\Support\NetworkEventLoop;
 use Componenta\WebSocket\Transport\Server;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
@@ -40,7 +39,7 @@ $errors = new WebSocketErrorContextFactory();
 $server = new Server(
     $options,
     new StreamSocketListenerFactory(),
-    new SelectEventLoop(new StreamSocketSelector(), $clock, $options->selectTimeoutUsec),
+    NetworkEventLoop::create($clock, $options),
     new Handshake($options),
     new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
     new PendingConnectionFactory($clock),

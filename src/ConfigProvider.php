@@ -28,6 +28,7 @@ use Componenta\WebSocket\Connection\ConnectionFactoryInterface;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
 use Componenta\WebSocket\Connection\PendingConnectionFactoryInterface;
 use Componenta\WebSocket\Loop\EventLoopInterface;
+use Componenta\WebSocket\Loop\RevoltEventLoop;
 use Componenta\WebSocket\Loop\SelectEventLoop;
 use Componenta\WebSocket\Protocol\FrameCodec;
 use Componenta\WebSocket\Protocol\FrameCodecInterface;
@@ -67,6 +68,8 @@ class ConfigProvider extends BaseConfigProvider
                     $container->service(MonotonicClockInterface::class),
                     $container->service(WebSocketOptionsInterface::class)->selectTimeoutUsec,
                 ),
+            RevoltEventLoop::class => static fn(ContainerValue $container): RevoltEventLoop
+                => new RevoltEventLoop($container->service(MonotonicClockInterface::class)),
             Server::class => static fn(ContainerValue $container): Server
                 => new Server(
                     $container->service(WebSocketOptionsInterface::class),

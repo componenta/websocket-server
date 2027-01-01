@@ -34,6 +34,7 @@ final class ServerRunState
         return count($this->pending);
     }
 
+    /** @phpstan-impure Application callbacks can change the active set. */
     public function activeCount(): int
     {
         return count($this->active);
@@ -53,6 +54,7 @@ final class ServerRunState
         return ($this->pending[$session->connection->socket->id] ?? null) === $session;
     }
 
+    /** @phpstan-impure Application callbacks can remove a session before returning. */
     public function hasActive(ActiveSession $session): bool
     {
         return ($this->active[$session->connection->socket->id] ?? null) === $session;

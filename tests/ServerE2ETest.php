@@ -88,12 +88,11 @@ use Componenta\WebSocket\Protocol\Message;
 use Componenta\WebSocket\Protocol\MessageAssemblerFactory;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
 use Componenta\WebSocket\Application\SafeWebSocketApplicationInvoker;
-use Componenta\WebSocket\Loop\SelectEventLoop;
+use Componenta\WebSocket\Tests\Support\NetworkEventLoop;
 use Componenta\WebSocket\Transport\Server;
 use Componenta\WebSocket\Socket\SocketListenerFactoryInterface;
 use Componenta\WebSocket\Socket\SocketListenerInterface;
 use Componenta\WebSocket\Socket\StreamSocketListenerFactory;
-use Componenta\WebSocket\Socket\StreamSocketSelector;
 use Componenta\WebSocket\Application\WebSocketApplicationInterface;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactory;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextInterface;
@@ -131,17 +130,29 @@ final readonly class E2EClock implements MonotonicClockInterface
 final class E2EApplication implements WebSocketApplicationInterface
 {
     public ?WebSocketServerInterface \$server = null;
+    private ?WeakReference \$handle = null;
 
-    public function connected(ConnectionInterface \$connection): void {}
+    public function connected(ConnectionInterface \$connection): void
+    {
+        \$this->handle = WeakReference::create(\$connection);
+    }
 
     public function received(ConnectionInterface \$connection, Message \$message): void
     {
+        if (\$this->handle?->get() !== \$connection) {
+            throw new LogicException('Connection handle changed before message delivery.');
+        }
         \$connection->sendText('echo:' . \$message->payload);
         \$connection->close();
     }
 
     public function disconnected(ConnectionInterface \$connection, CloseInfo \$close): void
     {
+        if (\$this->handle?->get() !== \$connection) {
+            throw new LogicException('Connection handle changed before disconnect.');
+        }
+        fwrite(STDOUT, (\$close->clean ? 'clean ' : 'abnormal ') . \$close->code . PHP_EOL);
+        fflush(STDOUT);
         \$this->server?->stop();
     }
 
@@ -168,7 +179,7 @@ final class E2EApplication implements WebSocketApplicationInterface
 \$server = new Server(
     \$options,
     new E2EReadyListenerFactory(new StreamSocketListenerFactory()),
-    new SelectEventLoop(new StreamSocketSelector(), \$clock, \$options->selectTimeoutUsec),
+    NetworkEventLoop::create(\$clock, \$options, \$argv[2], \$argv[3]),
     new Handshake(\$options),
     new ConnectionFactory(new FrameCodec(), \$options, new MessageAssemblerFactory()),
     new PendingConnectionFactory(\$clock),
@@ -183,7 +194,7 @@ PHP;
 }
 
 describe('WebSocket server e2e', function () {
-    it('accepts a real TCP WebSocket client, echoes a message, and closes cleanly', function () {
+    it('accepts a real TCP WebSocket client, echoes a message, and closes cleanly', function (string $backend) {
         if (!function_exists('proc_open')) {
             $this->markTestSkipped('proc_open is required for the WebSocket e2e server process.');
         }
@@ -191,18 +202,22 @@ describe('WebSocket server e2e', function () {
         $port = websocketE2EFreePort();
         $script = tempnam(sys_get_temp_dir(), 'componenta-ws-e2e-');
         $process = null;
+        $client = null;
         $pipes = [];
 
         expect($script)->toBeString();
+        $stdout = $script . '.stdout';
+        $stderr = $script . '.stderr';
+        $metadata = $script . '.loop.json';
         file_put_contents($script, websocketE2EServerScript((string) getcwd()));
 
         try {
             $process = proc_open(
-                escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script) . ' ' . $port,
+                [PHP_BINARY, $script, (string) $port, $backend, $metadata],
                 [
                     0 => ['pipe', 'r'],
-                    1 => ['pipe', 'w'],
-                    2 => ['pipe', 'w'],
+                    1 => ['file', $stdout, 'w'],
+                    2 => ['file', $stderr, 'w'],
                 ],
                 $pipes,
                 (string) getcwd(),
@@ -210,27 +225,22 @@ describe('WebSocket server e2e', function () {
 
             expect(is_resource($process))->toBeTrue();
             fclose($pipes[0]);
-            stream_set_blocking($pipes[1], false);
-            stream_set_blocking($pipes[2], false);
-
-            $ready = false;
-            $stderr = '';
             $deadline = microtime(true) + 5;
-
-            while (!$ready && microtime(true) < $deadline) {
-                $line = fgets($pipes[1]);
-
-                if (is_string($line) && trim($line) === 'READY') {
-                    $ready = true;
+            do {
+                $ready = str_starts_with((string) file_get_contents($stdout), "READY\n");
+                if ($ready) {
                     break;
                 }
-
-                $error = stream_get_contents($pipes[2]);
-                $stderr .= is_string($error) ? $error : '';
                 usleep(10_000);
-            }
+            } while (microtime(true) < $deadline);
 
-            expect($ready)->toBeTrue("WebSocket e2e server did not become ready. {$stderr}");
+            expect($ready)->toBeTrue('WebSocket e2e server did not become ready. ' . file_get_contents($stderr));
+            $loop = json_decode((string) file_get_contents($metadata), true, flags: JSON_THROW_ON_ERROR);
+            expect($loop['event_loop'])->toBe($backend === 'select'
+                ? Componenta\WebSocket\Loop\SelectEventLoop::class
+                : Componenta\WebSocket\Loop\RevoltEventLoop::class);
+            expect($backend === 'select' ? $loop['driver'] === null : is_a($loop['driver'], Revolt\EventLoop\Driver::class, true))
+                ->toBeTrue();
 
             $client = stream_socket_client("tcp://127.0.0.1:{$port}", $errno, $error, 5);
             expect(is_resource($client))->toBeTrue("Unable to connect to e2e WebSocket server: [{$errno}] {$error}");
@@ -273,6 +283,7 @@ describe('WebSocket server e2e', function () {
                 maskKey: 'mask',
             ));
             fclose($client);
+            $client = null;
 
             $deadline = microtime(true) + 5;
 
@@ -286,9 +297,15 @@ describe('WebSocket server e2e', function () {
                 usleep(10_000);
             } while (microtime(true) < $deadline);
 
-            $status = proc_get_status($process);
             expect($status['running'])->toBeFalse('WebSocket e2e server process did not exit.');
+            $diagnostics = file_get_contents($stderr);
+            expect($status['exitcode'])->toBe(0, (string) $diagnostics)
+                ->and($diagnostics)->toBe('')
+                ->and(preg_split('/\R/', trim((string) file_get_contents($stdout))))->toBe(['READY', 'clean 1000']);
         } finally {
+            if (is_resource($client)) {
+                fclose($client);
+            }
             if (is_resource($process ?? null)) {
                 $status = proc_get_status($process);
 
@@ -296,18 +313,14 @@ describe('WebSocket server e2e', function () {
                     proc_terminate($process);
                 }
 
-                foreach ($pipes as $pipe) {
-                    if (is_resource($pipe)) {
-                        fclose($pipe);
-                    }
-                }
-
                 proc_close($process);
             }
 
-            if (is_string($script) && is_file($script)) {
-                unlink($script);
+            foreach ([$script, $stdout, $stderr, $metadata] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
             }
         }
-    });
+    })->with(['Select' => 'select', 'Revolt' => 'revolt']);
 });

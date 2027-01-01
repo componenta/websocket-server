@@ -210,8 +210,8 @@
   {
     "id": "shutdown-read-error",
     "file": "Transport/ShutdownCoordinator.php",
-    "original": "} elseif ($read->status === SocketReadStatus::ERROR) {\n                            $reason = $read->reason ?? 'Unable to read during WebSocket shutdown.';\n                            $report($session, new \\RuntimeException($reason));\n                            $close($session, CloseInfo::transport($reason));\n                            continue;\n                        } elseif ($read->status === SocketReadStatus::CLOSED) {\n                            $close($session, CloseInfo::transport($read->reason ?? 'Socket closed during shutdown.'));\n                            continue;\n                        }",
-    "replacement": "} elseif ($read->status === SocketReadStatus::ERROR || $read->status === SocketReadStatus::CLOSED) {\n                            $close($session, CloseInfo::transport($read->reason ?? 'Socket closed during shutdown.'));\n                            continue;\n                        }",
+    "original": "} elseif ($input->status === SocketReadStatus::ERROR) {\n                    $reason = $input->reason ?? 'Unable to read during WebSocket shutdown.';\n                    $report($session, new \\RuntimeException($reason));\n                    $close($session, CloseInfo::transport($reason));\n                    return true;\n                } elseif ($input->status === SocketReadStatus::CLOSED) {\n                    $close($session, CloseInfo::transport($input->reason ?? 'Socket closed during shutdown.'));\n                    return true;\n                }",
+    "replacement": "} elseif ($input->status === SocketReadStatus::ERROR || $input->status === SocketReadStatus::CLOSED) {\n                    $close($session, CloseInfo::transport($input->reason ?? 'Socket closed during shutdown.'));\n                    return true;\n                }",
     "test": "ServerTest.php",
     "filter": "reports read errors during shutdown and continues draining the other sessions"
   },
@@ -234,16 +234,16 @@
   {
     "id": "invoker-connected-isolation",
     "file": "Transport/Server.php",
-    "original": "try {\n            $completed = $this->applications->connected($state->application, $connection->application);\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }\n        if (!$completed && $this->closeAfterFailedInvocation($state, $session)) {",
-    "replacement": "if (!$this->applications->connected($state->application, $connection->application) && $this->closeAfterFailedInvocation($state, $session)) {",
+    "original": "try {\n            $completed = $session->processInput(fn () => $this->applications->connected($state->application, $session->application));\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }\n        if (!$completed && $this->closeAfterFailedInvocation($state, $session)) {",
+    "replacement": "if (!$this->applications->connected($state->application, $session->application) && $this->closeAfterFailedInvocation($state, $session)) {",
     "test": "ServerTest.php",
     "filter": "isolates an exception from a custom application invoker and reports the application phase"
   },
   {
     "id": "invoker-received-isolation",
     "file": "Transport/Server.php",
-    "original": "try {\n            $completed = $this->applications->received($state->application, $connection->application, $message);\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }",
-    "replacement": "$completed = $this->applications->received($state->application, $connection->application, $message);",
+    "original": "try {\n            $completed = $this->applications->received($state->application, $session->application, $message);\n        } catch (\\Throwable $error) {\n            $completed = $this->applicationInvocationFailed($state, $session, $error);\n        }",
+    "replacement": "$completed = $this->applications->received($state->application, $session->application, $message);",
     "test": "ServerTest.php",
     "filter": "isolates an exception from a custom application invoker and reports the application phase"
   }

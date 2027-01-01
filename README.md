@@ -55,6 +55,8 @@ Write methods return `SendResult`. An accepted result means queued, not delivere
 
 `close()` starts the closing handshake; the connection stops accepting application messages and writes. The runtime waits for the peer's close frame and drains pending bytes within the configured deadline. `CloseInfo::clean` in the disconnect callback is true only for a completed, non-failed closing handshake. Abnormal transport termination is reported as such. Status 1010 is client-only: the server rejects a request to send it and acknowledges an incoming 1010 close without echoing that status. When stopping, the listening socket is closed before existing sessions are drained. Queues on other active connections are scheduled for writing even when those connections are idle.
 
+For a completed close, the reported code and reason describe the side that initiated closing. A locally initiated close retains its local code and reason when the peer acknowledges with different values. A transport failure can replace the handshake metadata.
+
 ## Message Routing
 
 For applications that only need message dispatch, use `RoutedWebSocketApplication` with a `MessageRouterInterface`:
@@ -98,12 +100,14 @@ $app = new RoutedWebSocketApplication(
 | `IDLE_TIMEOUT_MS` | `0` |
 | `CLOSE_HANDSHAKE_TIMEOUT_MS` | `5000` |
 | `SHUTDOWN_DRAIN_TIMEOUT_MS` | `1000` |
-| `SELECT_TIMEOUT_USEC` | `200000` |
+| `SELECT_TIMEOUT_USEC` | `200000` (Select) |
 | `BACKLOG` | `128` |
 
 The shared outgoing limit counts queued wire bytes for established connections within a single server run, not total process memory. The shared incoming limit counts undecoded bytes and retained fragmented payloads across established connections, including each newly received chunk before parsing. Exhaustion fails the affected connection with code 1009 when a close frame can be queued. It does not account for PHP object overhead, temporary copies or data retained by the application. Frame and message payload limits also apply. Pending handshakes have their own size, count and absolute time limits; receiving more bytes does not reset their deadline. Heartbeats use matching Ping/Pong payloads, and the Pong timeout starts when the Ping has been fully written. Time intervals use a monotonic clock. Heartbeat and idle checks are periodic; their observed timeout may be later than the configured interval because of the scan cadence, I/O scheduling or synchronous application callbacks. A zero heartbeat interval or idle timeout disables that feature; a zero shutdown drain timeout disables waiting.
 
 The default `ALLOWED_ORIGINS` permits any origin for compatibility. For browser-facing deployments configure an explicit allowlist of trusted origins. An empty list rejects all supplied origins; an absent Origin is still permitted for non-browser clients. Invalid origin entries are not silently converted to a wildcard. Origin validation is not authentication. The validated origin list and parsed handshake header values are independent of direct PHP references passed by callers.
+
+The configured `PATH` is the path component. Use percent escapes for literal spaces, question marks or hash signs. Request queries are allowed. The incoming frame limit applies to control frames as well. The server uses up to eight bytes for its heartbeat payload. A peer can send an empty Close payload when the configured limit is one byte.
 
 ## Registered Services
 
@@ -123,6 +127,30 @@ The provider factories accept `Componenta\Config\ContainerValue` from Config 4.1
 - `WebSocketApplicationInvokerInterface`
 
 The default server uses stream sockets and a select-based event loop. IPv6 bind addresses may be supplied with or without brackets. A stopped server does not stop unrelated loop work. Registered timers, watchers, their owning event loop, and live stream socket and listener wrappers cannot be cloned. Default stream wrappers reject resources that refuse nonblocking mode; on construction failure the supplied resource remains owned by its caller. Pending handshake read errors are reported without announcing an application connection. Native stream I/O failures return typed error results even with a caller diagnostic handler installed; that handler is restored after the operation. Shutdown I/O errors are reported separately from ordinary EOF. Error reporting is best effort: failure to construct an error context or invoke the reporter does not stop other sessions or interrupt cleanup. An unexpected exception from a custom application invoker is handled as an application failure, not as a client protocol violation. `MAX_CONNECTIONS` is an application admission limit, not a guarantee that the operating system or `stream_select()` can support that many file descriptors. Unselectable sockets are rejected at admission. For larger deployments, provide a compatible selector or event loop.
+
+Fatal failures during listener creation, polling or loop callbacks reach the caller of `run()` as the original throwable after cleanup. The application receives a best-effort `failed()` notification with phase `LISTEN`, `SELECT` or `LOOP`. A CLI launcher can let that exception propagate for a nonzero exit status. Normal stops return normally, and failures scoped to a single connection are handled inside the server.
+
+## Revolt event loop
+
+Install the optional scheduler with `composer require 'revolt/event-loop:^1.0'`. In the application's Componenta config, add this alias after loading the WebSocket server provider.
+
+```php
+use Componenta\Config\ConfigKey;
+use Componenta\WebSocket\Loop\EventLoopInterface;
+use Componenta\WebSocket\Loop\RevoltEventLoop;
+
+return [
+    ConfigKey::DEPENDENCIES => [
+        ConfigKey::ALIASES => [EventLoopInterface::class => RevoltEventLoop::class],
+    ],
+];
+```
+
+For direct server construction, pass `new RevoltEventLoop($clock)` as the loop argument. The adapter uses the host's Revolt driver. It accepts open nonblocking socket streams. `SelectEventLoop` is the default binding. To switch back, remove the alias and restart the worker.
+
+Revolt dispatches overdue timers by deadline. Select dispatches the ready snapshot in registration order. A suspended `connected()` or `received()` callback pauses I/O dispatch for that connection while other connections can progress. Stopping the server closes the listener and drains active sockets up to the shared deadline using Revolt. If a handler still owns the decoder when draining starts, the server can send Close and finalize the connection by the deadline. The handler may resume after disconnect and observes a closed connection.
+
+With the Revolt stream driver, platform select limits still apply. The test workflows report the driver and compare it with Select and the native uv driver. See [runtime benchmarks](benchmarks/README.md).
 
 ## Migrating custom runtime implementations
 

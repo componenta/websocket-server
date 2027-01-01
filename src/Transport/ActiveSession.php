@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\WebSocket\Transport;
 
+use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Connection\TransportConnectionInterface;
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
@@ -13,6 +14,7 @@ use Componenta\WebSocket\Protocol\Message;
 final class ActiveSession
 {
     public readonly SessionWatchers $watchers;
+    public readonly ConnectionInterface $application;
     public private(set) bool $announced = false;
     public private(set) bool $processingInput = false;
     private ?float $queuedPingAt = null;
@@ -24,6 +26,7 @@ final class ActiveSession
         public private(set) float $lastActivityAt,
     ) {
         $this->watchers = new SessionWatchers();
+        $this->application = $connection->application;
     }
 
     public function beginShutdown(): bool
@@ -56,9 +59,19 @@ final class ActiveSession
     /** @param \Closure(Message): void $onMessage */
     public function receiveBytes(string $bytes, \Closure $onMessage): void
     {
+        $this->processInput(fn () => $this->connection->receiveBytes($bytes, $onMessage));
+    }
+
+    /**
+     * @template T
+     * @param \Closure(): T $callback
+     * @return T
+     */
+    public function processInput(\Closure $callback): mixed
+    {
         $this->processingInput = true;
         try {
-            $this->connection->receiveBytes($bytes, $onMessage);
+            return $callback();
         } finally {
             $this->processingInput = false;
         }

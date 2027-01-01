@@ -12,7 +12,7 @@ interface TransportConnectionInterface extends ConnectionInterface
 {
     public SocketInterface $socket { get; }
 
-    /** Stable restricted connection handle passed to application callbacks. */
+    /** Restricted handle kept stable by the server for the entire session and while retained by a caller. */
     public ConnectionInterface $application { get; }
 
     /**

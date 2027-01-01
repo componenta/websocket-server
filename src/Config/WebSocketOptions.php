@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace Componenta\WebSocket\Config;
 
 use Componenta\Config\Config;
-use Componenta\WebSocket\Protocol\Frame;
-use Componenta\WebSocket\Protocol\Handshake\Handshake;
-use Componenta\WebSocket\Protocol\Message;
 
 final readonly class WebSocketOptions implements WebSocketOptionsInterface
 {
@@ -47,6 +44,10 @@ final readonly class WebSocketOptions implements WebSocketOptionsInterface
 
         if (!str_starts_with($this->path, '/')) {
             throw new \InvalidArgumentException('WebSocket path must start with "/".');
+        }
+
+        if (preg_match('/[\x00-\x20\x7f?#]|%(?![0-9a-fA-F]{2})/', $this->path) !== 0) {
+            throw new \InvalidArgumentException('WebSocket path must use valid percent escapes and contain no spaces, query or fragment.');
         }
 
         if ($this->maxFramePayloadSize < 1) {

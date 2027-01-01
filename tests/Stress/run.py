@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -112,7 +113,20 @@ def process_sample(pid):
     status = Path(f"/proc/{pid}/status").read_text()
     rss = re.search(r"^VmRSS:\s+(\d+)\s+kB$", status, re.M)
     require(rss is not None, "Linux RSS measurement unavailable")
-    return {"rss_kib": int(rss.group(1)), "fds": len(list(Path(f"/proc/{pid}/fd").iterdir()))}
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return {
+        "rss_kib": int(rss.group(1)),
+        "fds": len(list(Path(f"/proc/{pid}/fd").iterdir())),
+        "cpu_seconds": (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
+    }
+
+
+def latency_percentiles(samples):
+    ordered = sorted(samples)
+    return {
+        f"p{percentile}_ms": round(ordered[math.ceil(len(ordered) * percentile / 100) - 1] / 1e6, 3)
+        for percentile in (50, 95, 99)
+    }
 
 
 def run(seconds, php):
@@ -177,9 +191,11 @@ def run(seconds, php):
                             clean += 1
                     churn.clear()
                     # A persistent client confirms the event loop is still responsive.
+                    barrier_started = time.monotonic_ns()
                     persistent[0].send(1, b"barrier")
                     persistent[0].receive(1, b"barrier")
                     messages += 1
+                    return time.monotonic_ns() - barrier_started
 
                 # A deliberately slow receiver queues up to 3 MiB of binary
                 # echoes without reading. Healthy connections must still make
@@ -210,11 +226,13 @@ def run(seconds, php):
                     cycle(i)
                 warm = process_sample(process.pid)
                 samples = [warm]
+                barrier_latencies = []
+                warm_messages = messages
                 started = time.monotonic()
                 while time.monotonic() - started < seconds or cycles < 50:
                     require(process.poll() is None, "Server exited during stress")
                     require(time.monotonic() - started < seconds + 90, "Stress failed to reach minimum cycles")
-                    cycle(cycles + 5)
+                    barrier_latencies.append(cycle(cycles + 5))
                     cycles += 1
                     if cycles % 10 == 0:
                         samples.append(process_sample(process.pid))
@@ -222,6 +240,7 @@ def run(seconds, php):
                     time.sleep(0.05)
 
                 elapsed = time.monotonic() - started
+                busy = process_sample(process.pid)
                 for client in persistent:
                     client.close()
                     clean += 1
@@ -234,8 +253,10 @@ def run(seconds, php):
                         break
                     time.sleep(0.02)
 
+                stopping = time.monotonic_ns()
                 process.terminate()
                 require(process.wait(timeout=10) == 0, "Server did not exit cleanly")
+                shutdown_ms = (time.monotonic_ns() - stopping) / 1e6
                 actual = json.loads(stats_path.read_text())
                 expected = {
                     "connected": connected, "disconnected": connected, "clean": clean,
@@ -243,8 +264,9 @@ def run(seconds, php):
                 }
                 for name, value in expected.items():
                     require(actual.get(name) == value, f"{name}: expected {value}, got {actual.get(name)}")
-                peak = max(sample["rss_kib"] for sample in samples + [final])
-                peak_fds = max(sample["fds"] for sample in samples)
+                require(actual.get("remaining_revolt_callbacks") in (None, 0), "Revolt callbacks leaked")
+                peak = max(sample["rss_kib"] for sample in samples + [busy, final])
+                peak_fds = max(sample["fds"] for sample in samples + [busy])
                 result = {
                     "duration_seconds": round(elapsed, 3), "measured_cycles": cycles,
                     "persistent_connections": 64, "churn_per_cycle": 16, "warmup_cycles": 5,
@@ -252,6 +274,10 @@ def run(seconds, php):
                                     "healthy_barriers": 6},
                     "idle": idle, "after_warmup": warm, "final": final,
                     "sampled_peak_rss_kib": peak, "sampled_peak_fds": peak_fds,
+                    "echo_messages_per_second": round((messages - warm_messages) / elapsed, 2),
+                    "barrier_latency": latency_percentiles(barrier_latencies),
+                    "measured_cpu_seconds": round(busy["cpu_seconds"] - warm["cpu_seconds"], 3),
+                    "shutdown_ms": round(shutdown_ms, 3),
                     "server": actual,
                 }
                 print(json.dumps(result, indent=2), flush=True)

@@ -33,6 +33,10 @@ final readonly class Handshake implements HandshakeInterface
 
         $headers = $request->headers;
 
+        if (!HandshakeOfferValidator::isValid($headers['sec-websocket-protocol'] ?? null, $headers['sec-websocket-extensions'] ?? null)) {
+            return $this->reject(400, 'Bad Request', $request);
+        }
+
         if (!$this->containsHeaderToken($headers['upgrade'] ?? null, 'websocket')) {
             return $this->reject(400, 'Missing WebSocket upgrade header', $request);
         }
@@ -126,7 +130,7 @@ final readonly class Handshake implements HandshakeInterface
         }
 
         $target = $matches['target'];
-        if (str_contains($target, '#')) {
+        if (str_contains($target, '#') || preg_match('/%(?![0-9A-Fa-f]{2})/', $target) !== 0) {
             return null;
         }
 
