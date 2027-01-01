@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Componenta\Clock\MonotonicClock;
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Loop\EventLoopInterface;
 use Componenta\WebSocket\Loop\RevoltEventLoop;
 use Componenta\WebSocket\Loop\SelectEventLoop;
@@ -215,6 +216,41 @@ it('cannot deliver readiness from a retired stream to a watcher reusing its sock
         fclose($peerB);
     }
 })->with('event loop backends');
+
+it('preserves deadline order for Revolt timers across a restart', function (int $restartMs, int $stepMs): void {
+    $clock = new class implements MonotonicClockInterface {
+        public int $nowMs = 0;
+        public int $stepMs = 0;
+
+        public function nowNanoseconds(): int
+        {
+            $now = $this->nowMs;
+            $this->nowMs += $this->stepMs;
+            return $now * 1_000_000;
+        }
+    };
+    $loop = new RevoltEventLoop($clock);
+    $trace = [];
+    $later = $loop->delay(1000, static function () use (&$trace): void { $trace[] = 'later'; });
+    $loop->delay(500, static function () use (&$trace, $later): void {
+        $trace[] = 'earlier';
+        $later->cancel();
+    });
+    $loop->defer($loop->stop(...));
+    $loop->run();
+    expect($trace)->toBe([]);
+
+    $clock->nowMs = $restartMs;
+    $clock->stepMs = $stepMs;
+    $loop->defer(static function () use (&$trace): void { $trace[] = 'deferred'; });
+    $loop->run();
+
+    expect($trace)->toBe(['deferred', 'earlier'])
+        ->and($later->enabled)->toBeFalse();
+})->with([
+    'expired while stopped' => [1500, 0],
+    'clock advances during registration' => [499, 600],
+]);
 
 it('dispatches overdue timers using the backend ordering', function (Closure $create, array $expected): void {
     $loop = $create();

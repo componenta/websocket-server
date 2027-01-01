@@ -98,6 +98,35 @@ describe('WebSocket frame codec', function () {
         'non-minimal wide length' => ["\x82\xff" . pack('NN', 0, 65_535), true, 'WebSocket payload uses non-minimal length encoding.'],
     ]);
 
+    it('refuses to size or encode structurally invalid control frames', function (Opcode $opcode, int $length, bool $final) {
+        $frame = new Frame($opcode, str_repeat('a', $length), $final);
+        $codec = new FrameCodec();
+
+        expect(fn () => $codec->encodedSize($frame))->toThrow(InvalidArgumentException::class);
+        expect(fn () => $codec->encode($frame))->toThrow(InvalidArgumentException::class);
+        expect(fn () => $codec->encode($frame, masked: true))->toThrow(InvalidArgumentException::class);
+    })->with([
+        'fragmented ping' => [Opcode::PING, 0, false],
+        'oversized pong' => [Opcode::PONG, 126, true],
+        'oversized close' => [Opcode::CLOSE, 126, true],
+    ]);
+
+    it('rejects invalid control frames as soon as the two header bytes prove the violation', function (string $header) {
+        $buffer = $header;
+        $codec = new FrameCodec();
+        try {
+            $codec->decode($buffer);
+            $this->fail('Invalid control header was treated as incomplete.');
+        } catch (ProtocolException $error) {
+            expect($error->closeCode)->toBe(CloseCode::PROTOCOL_ERROR)
+                ->and($buffer)->toBe($header);
+        }
+    })->with([
+        'ping with a 16-bit length' => ["\x89\xfe"],
+        'pong with a 64-bit length' => ["\x8a\xff"],
+        'fragmented close with a 16-bit length' => ["\x08\xfe"],
+    ]);
+
     it('rejects non-minimal extended payload lengths', function () {
         $codec = new FrameCodec();
         $minimal = $codec->encode(new Frame(Opcode::TEXT, 'hello'), masked: true, maskKey: 'mask');

@@ -84,6 +84,23 @@ describe('WebSocket handshake', function () {
         expect($response->accepted)->toBeTrue();
     });
 
+    it('checks every member of the HTTP upgrade lists before switching protocols', function (string $field, string $value, int $status) {
+        $response = (new Handshake(new WebSocketOptions()))->accept(
+            webSocketHandshakeRequest(headers: [$field => $value]),
+        );
+
+        expect($response->status)->toBe($status)
+            ->and($response->accepted)->toBe($status === 101);
+    })->with([
+        'invalid protocol before websocket' => [Header::UPGRADE, 'bad protocol, websocket', 400],
+        'empty protocol version' => [Header::UPGRADE, 'websocket, chat/', 400],
+        'extra version separator' => [Header::UPGRADE, 'websocket, chat/1/2', 400],
+        'invalid repeated field' => [Header::CONNECTION, "Upgrade\r\nConnection: bad option", 400],
+        'version on connection option' => [Header::CONNECTION, 'keep-alive/1, Upgrade', 400],
+        'versioned alternative protocol' => [Header::UPGRADE, "IRC/6.9,\tWebSocket, ,", 101],
+        'repeated connection options' => [Header::CONNECTION, "keep-alive,\r\nConnection: uPgRaDe", 101],
+    ]);
+
     it('reports the specific missing or unsupported upgrade field before accepting a request', function (string $header, ?string $value, string $reason) {
         $request = $value === null
             ? str_replace($header . ': websocket' . "\r\n", '', webSocketHandshakeRequest())
@@ -128,12 +145,24 @@ describe('WebSocket handshake', function () {
     })->with([
         'nonempty HTTP body' => ["Content-Length: 3\r\n", 'abc'],
         'body declared without body bytes' => ["Content-Length: 3\r\n", ''],
+        'body declared with expectation' => ["Content-Length: 3\r\nExpect: 100-continue\r\n", ''],
         'transfer encoding' => ["Transfer-Encoding: chunked\r\n", "0\r\n\r\n"],
         'ambiguous framing' => ["Content-Length: 0\r\nTransfer-Encoding: chunked\r\n", ''],
         'malformed content length' => ["Content-Length: +0\r\n", ''],
         'duplicate content length' => ["Content-Length: 0\r\nContent-Length: 0\r\n", ''],
         'early bytes' => ['', "\x81\x80mask"],
     ]);
+
+    it('declines unsupported HTTP expectations before switching a bodyless request', function (string $expectation) {
+        $response = (new Handshake(new WebSocketOptions()))->accept(
+            webSocketHandshakeRequest(headers: ['Expect' => $expectation]),
+        );
+
+        expect($response->accepted)->toBeFalse()
+            ->and($response->status)->toBe(417)
+            ->and($response->response)->toStartWith("HTTP/1.1 417 Expectation Failed\r\n")
+            ->and($response->response)->not->toContain('Sec-WebSocket-Accept:');
+    })->with(['100-continue', 'custom-expectation']);
 
     it('accepts an explicitly empty HTTP request body', function () {
         $request = substr(webSocketHandshakeRequest(), 0, -2) . "Content-Length: 0\r\n\r\n";

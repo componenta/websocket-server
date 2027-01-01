@@ -12,7 +12,7 @@ it('rejects configuration paths that cannot match a WebSocket request', function
     expect(fn () => new WebSocketOptions(path: $path))->toThrow(InvalidArgumentException::class);
     $config = new Config([ConfigKey::PATH => $path], new Environment([]));
     expect(fn () => WebSocketOptions::fromConfig($config))->toThrow(InvalidArgumentException::class);
-})->with(['/ws?room=1', '/ws#section', '/ws room', '/ws%2']);
+})->with(['/ws?room=1', '/ws#section', '/ws room', '/ws%2', '/ws\room', '/ws{room}', '/чат']);
 
 it('allows escaped delimiters in a configured path and a query in the request', function (): void {
     $request = "GET /ws%3Froom?room=1 HTTP/1.1\r\nHost: example.test\r\nConnection: Upgrade\r\n"

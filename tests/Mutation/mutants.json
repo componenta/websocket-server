@@ -1,5 +1,53 @@
 [
   {
+    "id": "heartbeat-remaining-time",
+    "file": "Transport/ActiveSession.php",
+    "original": "$paused = $this->nowMs() - $this->lastActivityAt;",
+    "replacement": "$paused = 0;",
+    "test": "HeartbeatTest.php",
+    "filter": "preserves the remaining heartbeat time"
+  },
+  {
+    "id": "heartbeat-busy-handler",
+    "file": "Transport/ActiveSession.php",
+    "original": "if ($this->processingInput) {\n            return null;\n        }",
+    "replacement": "// Mutation: time out a suspended decoder.",
+    "test": "RevoltServerTest.php",
+    "filter": "keeps a suspended handler alive"
+  },
+  {
+    "id": "lifecycle-suspended-disconnect",
+    "file": "Transport/Server.php",
+    "original": "$this->scheduleLifecycle($state);\n            $this->checkLifecycle($state);",
+    "replacement": "$this->checkLifecycle($state);\n            $this->scheduleLifecycle($state);",
+    "test": "RevoltServerTest.php",
+    "filter": "continues heartbeats when a timed out peer suspends"
+  },
+  {
+    "id": "revolt-restart-deadlines",
+    "file": "Loop/RevoltEventLoop.php",
+    "original": "if (count($this->timers) > 1) {",
+    "replacement": "if (false) {",
+    "test": "EventLoopContractTest.php",
+    "filter": "preserves deadline order for Revolt timers"
+  },
+  {
+    "id": "http-upgrade-list",
+    "file": "Protocol/Handshake/HandshakeOfferValidator.php",
+    "original": "elseif (preg_match($pattern, $part) !== 1) {",
+    "replacement": "elseif (false) {",
+    "test": "HandshakeTest.php",
+    "filter": "checks every member of the HTTP upgrade lists"
+  },
+  {
+    "id": "control-frame-header",
+    "file": "Protocol/FrameCodec.php",
+    "original": "if ($payloadLength > 125) {",
+    "replacement": "if (false) {",
+    "test": "FrameCodecTest.php",
+    "filter": "rejects invalid control frames as soon as the two header bytes"
+  },
+  {
     "id": "client-masking",
     "file": "Protocol/FrameCodec.php",
     "original": "if ($expectMasked && !$masked) {",

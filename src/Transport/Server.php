@@ -240,7 +240,7 @@ final class Server implements WebSocketServerInterface
                 outgoingBudget: $state->outgoingBudget,
                 incomingBudget: $state->incomingBudget,
             );
-            $session = new ActiveSession($connection, ($this->clock->nowNanoseconds() / 1_000_000));
+            $session = new ActiveSession($connection, $this->clock, $this->loop instanceof CooperativeEventLoopInterface);
             $this->cancelWatchers($state, $pending->watchers);
             $state->activate($pending, $session);
 
@@ -301,7 +301,6 @@ final class Server implements WebSocketServerInterface
             return;
         }
 
-        $session->recordActivity(($this->clock->nowNanoseconds() / 1_000_000));
         try {
             $session->receiveBytes($read->bytes, function (Message $message) use ($state, $session): void {
                 $this->deliverMessage($state, $session, $message);
@@ -314,10 +313,6 @@ final class Server implements WebSocketServerInterface
             $this->requestClose($state, $session, CloseCode::INTERNAL_ERROR, 'Internal server error',
                 'Unable to queue internal error close frame.');
             return;
-        }
-
-        if (!$connection->awaitingPong) {
-            $session->clearHeartbeat();
         }
 
         $this->flushOrWatch($state, $session);
@@ -403,8 +398,7 @@ final class Server implements WebSocketServerInterface
         try {
             $result = $connection->close($code, $reason);
         } catch (\Throwable $error) {
-            $this->fail($state, WebSocketErrorPhase::WRITE, $connection, $error);
-            $this->closeConnection($state, $session, CloseInfo::transport($failure));
+            $this->closeConnection($state, $session, CloseInfo::transport($failure), $error);
             return;
         }
 
@@ -476,13 +470,12 @@ final class Server implements WebSocketServerInterface
             if (!$connection->flush()) {
                 throw new \RuntimeException('Unable to write to socket.');
             }
-            $session->afterFlush(($this->clock->nowNanoseconds() / 1_000_000));
+            $session->afterFlush();
             if (!$connection->needsWrite) {
                 $session->watchers->cancelWrite();
             }
         } catch (\Throwable $error) {
-            $this->fail($state, WebSocketErrorPhase::WRITE, $connection, $error);
-            $this->closeConnection($state, $session, CloseInfo::transport('Unable to write to socket.'));
+            $this->closeConnection($state, $session, CloseInfo::transport('Unable to write to socket.'), $error);
             return;
         }
 
@@ -509,8 +502,10 @@ final class Server implements WebSocketServerInterface
         }
 
         $state->watchers->schedule($this->loop, min($intervals), function () use ($state): void {
-            $this->checkLifecycle($state);
+            // A disconnect or error callback can suspend this scan on Revolt.
+            // Keep the next tick independent of that callback's completion.
             $this->scheduleLifecycle($state);
+            $this->checkLifecycle($state);
         });
     }
 
@@ -539,7 +534,8 @@ final class Server implements WebSocketServerInterface
                     'Unable to queue idle timeout close frame.');
                 continue;
             }
-            if ($this->options->heartbeatIntervalMs < 1 || $idle < $this->options->heartbeatIntervalMs
+            if ($session->processingInput || $this->options->heartbeatIntervalMs < 1
+                || $idle < $this->options->heartbeatIntervalMs
                 || $connection->awaitingPong
             ) {
                 continue;
@@ -547,15 +543,13 @@ final class Server implements WebSocketServerInterface
 
             try {
                 $pingSize = min(8, max(1, $this->options->maxFramePayloadSize));
-                if (!$connection->ping(random_bytes($pingSize))->accepted) {
+                if (!$session->queuePing(random_bytes($pingSize))) {
                     $this->closeConnection($state, $session, CloseInfo::transport('Unable to queue WebSocket ping frame.'));
                     continue;
                 }
-                $session->pingQueued($now);
                 $this->flushOrWatch($state, $session);
             } catch (\Throwable $error) {
-                $this->fail($state, WebSocketErrorPhase::WRITE, $connection, $error);
-                $this->closeConnection($state, $session, CloseInfo::transport('Unable to send WebSocket ping.'));
+                $this->closeConnection($state, $session, CloseInfo::transport('Unable to send WebSocket ping.'), $error);
             }
         }
     }
@@ -573,7 +567,7 @@ final class Server implements WebSocketServerInterface
         ServerRunState $state,
         ActiveSession $session,
         CloseInfo $close,
-        ?\Throwable $writeRegistrationFailure = null,
+        ?\Throwable $writeFailure = null,
     ): void {
         if (!$state->removeActive($session)) {
             return;
@@ -594,8 +588,10 @@ final class Server implements WebSocketServerInterface
 
         $this->closeSocket($state, $connection->socket, $connection);
 
-        if ($writeRegistrationFailure !== null) {
-            $this->fail($state, WebSocketErrorPhase::WRITE, $connection, $writeRegistrationFailure);
+        // A reporter may suspend. Retire the session before allowing another
+        // lifecycle scan to see the same failed write.
+        if ($writeFailure !== null) {
+            $this->fail($state, WebSocketErrorPhase::WRITE, $connection, $writeFailure);
         }
 
         if ($session->announced) {

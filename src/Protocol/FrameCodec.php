@@ -10,10 +10,9 @@ final class FrameCodec implements FrameCodecInterface
 {
     private const int MASK_CHUNK_SIZE = 65_536;
 
-
     public function encodedSize(Frame $frame, bool $masked = false): int
     {
-        $length = strlen($frame->payload);
+        $length = $this->outgoingLength($frame);
         $headerLength = match (true) {
             $length <= 125 => 2,
             $length <= 65_535 => 4,
@@ -26,7 +25,7 @@ final class FrameCodec implements FrameCodecInterface
     public function encode(Frame $frame, bool $masked = false, ?string $maskKey = null): string
     {
         $payload = $frame->payload;
-        $length = strlen($payload);
+        $length = $this->outgoingLength($frame);
         $first = ($frame->final ? 0x80 : 0x00) | $frame->opcode->value;
         $maskBit = $masked ? 0x80 : 0x00;
 
@@ -93,6 +92,18 @@ final class FrameCodec implements FrameCodecInterface
             throw new ProtocolException('Server WebSocket frames must not be masked.');
         }
 
+        // A control frame cannot use either extended-length marker, even
+        // before any further length or masking bytes have arrived.
+        if ($opcode->isControl()) {
+            if (!$final) {
+                throw new ProtocolException('WebSocket control frames must not be fragmented.');
+            }
+
+            if ($payloadLength > 125) {
+                throw new ProtocolException('WebSocket control frame payload exceeds 125 bytes.');
+            }
+        }
+
         if ($payloadLength === 126) {
             if ($bufferLength < $offset + 2) {
                 return null;
@@ -145,16 +156,6 @@ final class FrameCodec implements FrameCodecInterface
             );
         }
 
-        if ($opcode->isControl()) {
-            if (!$final) {
-                throw new ProtocolException('WebSocket control frames must not be fragmented.');
-            }
-
-            if ($payloadLength > 125) {
-                throw new ProtocolException('WebSocket control frame payload exceeds 125 bytes.');
-            }
-        }
-
         $maskLength = $masked ? 4 : 0;
 
         if ($bufferLength - $offset - $maskLength < $payloadLength) {
@@ -177,6 +178,16 @@ final class FrameCodec implements FrameCodecInterface
         }
 
         return new Frame($opcode, $payload, $final);
+    }
+
+    private function outgoingLength(Frame $frame): int
+    {
+        $length = strlen($frame->payload);
+        if ($frame->opcode->isControl() && (!$frame->final || $length > 125)) {
+            throw new \InvalidArgumentException('WebSocket control frames must be final and carry at most 125 bytes.');
+        }
+
+        return $length;
     }
 
     /**

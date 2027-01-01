@@ -107,7 +107,11 @@ The shared outgoing limit counts queued wire bytes for established connections w
 
 The default `ALLOWED_ORIGINS` permits any origin for compatibility. For browser-facing deployments configure an explicit allowlist of trusted origins. An empty list rejects all supplied origins; an absent Origin is still permitted for non-browser clients. Invalid origin entries are not silently converted to a wildcard. Origin validation is not authentication. The validated origin list and parsed handshake header values are independent of direct PHP references passed by callers.
 
-The configured `PATH` is the path component. Use percent escapes for literal spaces, question marks or hash signs. Request queries are allowed. The incoming frame limit applies to control frames as well. The server uses up to eight bytes for its heartbeat payload. A peer can send an empty Close payload when the configured limit is one byte.
+The configured `PATH` is an absolute URI path, matched without decoding. Use percent escapes for non-ASCII bytes, spaces, literal question marks and hash signs. Queries are allowed on requests. For example, send `/ws?room%5B%5D=one` for the query key `room[]`. Invalid URI characters and malformed entries anywhere in the `Upgrade` and `Connection` lists result in HTTP 400.
+
+The endpoint rejects requests declaring a body or using transfer encoding with HTTP 400, even when they include `Expect`. On an otherwise valid bodyless request, a nonempty expectation such as `Expect: 100-continue` results in HTTP 417.
+
+The incoming frame limit applies to control frames as well. The server uses up to eight bytes for its heartbeat payload. A peer can send an empty Close payload when the configured limit is one byte. The default `FrameCodec` rejects fragmented control frames and control frames over 125 bytes. Both `encodedSize()` and `encode()` throw `InvalidArgumentException` for these frames.
 
 ## Registered Services
 
@@ -148,7 +152,11 @@ return [
 
 For direct server construction, pass `new RevoltEventLoop($clock)` as the loop argument. The adapter uses the host's Revolt driver. It accepts open nonblocking socket streams. `SelectEventLoop` is the default binding. To switch back, remove the alias and restart the worker.
 
-Revolt dispatches overdue timers by deadline. Select dispatches the ready snapshot in registration order. A suspended `connected()` or `received()` callback pauses I/O dispatch for that connection while other connections can progress. Stopping the server closes the listener and drains active sockets up to the shared deadline using Revolt. If a handler still owns the decoder when draining starts, the server can send Close and finalize the connection by the deadline. The handler may resume after disconnect and observes a closed connection.
+Revolt dispatches overdue timers by deadline, including timers that expired between runs. Select dispatches the ready snapshot in registration order.
+
+Suspending `connected()` or `received()` pauses I/O and heartbeat checks for that connection. The time spent handling input is excluded from an outstanding Ping write or Pong wait on Revolt. Idle, close and shutdown deadlines still apply. Set a deadline for application work that can suspend indefinitely. Other connections continue receiving heartbeat checks even if a disconnect handler suspends.
+
+Stopping the server closes the listener and drains active sockets up to the shared deadline using Revolt. If a handler still owns the decoder when draining starts, the server can send Close and finalize the connection by the deadline. The handler may resume after disconnect and observes a closed connection.
 
 With the Revolt stream driver, platform select limits still apply. The test workflows report the driver and compare it with Select and the native uv driver. See [runtime benchmarks](benchmarks/README.md).
 
