@@ -18,7 +18,9 @@ final class RevoltEventLoop implements CooperativeEventLoopInterface
     private ?RevoltRun $run = null;
 
     /** @var array<int, \Closure(RevoltRun): string> */
-    private array $registrations = [];
+    private array $streamRegistrations = [];
+    /** @var array<int, LoopTimer> */
+    private array $timers = [];
     /** @var array<string, LoopWatcher> */
     private array $watchers = [];
     /** @var array<int, array<int, true>> */
@@ -62,16 +64,18 @@ final class RevoltEventLoop implements CooperativeEventLoopInterface
         }
 
         $id = $this->nextId++;
+        $now = $this->clock->nowNanoseconds() / 1_000_000;
         $timer = new LoopTimer(
             $id,
-            ($this->clock->nowNanoseconds() / 1_000_000) + $milliseconds,
+            $now + $milliseconds,
             $callback,
             fn () => $this->cancel($id),
         );
-        $this->register($id, function (RevoltRun $run) use ($timer): string {
-            $remainingMs = $timer->dueAtMs - ($this->clock->nowNanoseconds() / 1_000_000);
-            return $this->driver->delay(max(0.0, $remainingMs) / 1000, fn () => $this->dispatch($run, $timer->invoke(...)));
-        });
+        $run = $this->run;
+        if ($run !== null && !$run->stopped) {
+            $run->registrations[$id] = $this->installTimer($run, $timer, $now);
+        }
+        $this->timers[$id] = $timer;
 
         return $timer;
     }
@@ -89,16 +93,17 @@ final class RevoltEventLoop implements CooperativeEventLoopInterface
         if ($this->run !== null) {
             throw new \LogicException('Event loop is already running.');
         }
-        if ($this->registrations === [] && $this->deferred->isEmpty()) {
+        if (!$this->hasWork()) {
             return;
         }
 
         $this->run = $run = new RevoltRun($this->driver->getSuspension());
         try {
-            foreach ($this->registrations as $id => $install) {
+            foreach ($this->streamRegistrations as $id => $install) {
                 $run->registrations[$id] = $install($run);
             }
             $this->scheduleDeferred($run);
+            $this->installPendingTimers($run);
             $run->completion->suspend();
             if ($run->failure !== null) {
                 throw $run->failure;
@@ -154,7 +159,7 @@ final class RevoltEventLoop implements CooperativeEventLoopInterface
         $this->streamWatchers[$streamId][$id] = true;
 
         try {
-            $this->register($id, function (RevoltRun $run) use ($watcher, $stream, $streamId, $writable): string {
+            $this->registerStream($id, function (RevoltRun $run) use ($watcher, $stream, $streamId, $writable): string {
                 if (get_resource_type($stream) !== 'stream') {
                     throw new \InvalidArgumentException('Revolt cannot watch a closed socket stream.');
                 }
@@ -210,18 +215,42 @@ final class RevoltEventLoop implements CooperativeEventLoopInterface
     }
 
     /** @param \Closure(RevoltRun): string $install */
-    private function register(int $id, \Closure $install): void
+    private function registerStream(int $id, \Closure $install): void
     {
         $run = $this->run;
         if ($run !== null && !$run->stopped) {
             $run->registrations[$id] = $install($run);
         }
-        $this->registrations[$id] = $install;
+        $this->streamRegistrations[$id] = $install;
+    }
+
+    private function installPendingTimers(RevoltRun $run): void
+    {
+        if ($this->timers === []) {
+            return;
+        }
+
+        // Revolt runs FIFO defers before delays. Use one cutoff so a later
+        // deadline cannot move ahead of a delay while installing the batch.
+        if (count($this->timers) > 1) {
+            uasort($this->timers, static fn (LoopTimer $a, LoopTimer $b): int => $a->dueAtMs <=> $b->dueAtMs);
+        }
+        $now = $this->clock->nowNanoseconds() / 1_000_000;
+        foreach ($this->timers as $id => $timer) {
+            $run->registrations[$id] = $this->installTimer($run, $timer, $now);
+        }
+    }
+
+    private function installTimer(RevoltRun $run, LoopTimer $timer, float $now): string
+    {
+        $remainingMs = $timer->dueAtMs - $now;
+        $invoke = fn () => $this->dispatch($run, $timer->invoke(...));
+        return $remainingMs <= 0 ? $this->driver->defer($invoke) : $this->driver->delay($remainingMs / 1000, $invoke);
     }
 
     private function cancel(int $id): void
     {
-        unset($this->registrations[$id]);
+        unset($this->streamRegistrations[$id], $this->timers[$id]);
         $run = $this->run;
         if ($run !== null) {
             if (isset($run->registrations[$id])) {
@@ -292,7 +321,12 @@ final class RevoltEventLoop implements CooperativeEventLoopInterface
 
     private function isDone(RevoltRun $run): bool
     {
-        return $run->stopped || ($run->inFlight === 0 && $this->registrations === [] && $this->deferred->isEmpty());
+        return $run->stopped || ($run->inFlight === 0 && !$this->hasWork());
+    }
+
+    private function hasWork(): bool
+    {
+        return $this->streamRegistrations !== [] || $this->timers !== [] || !$this->deferred->isEmpty();
     }
 
     private function __clone(): void {}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\WebSocket\Transport;
 
+use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Connection\TransportConnectionInterface;
 use Componenta\WebSocket\Protocol\CloseCode;
@@ -17,14 +18,17 @@ final class ActiveSession
     public readonly ConnectionInterface $application;
     public private(set) bool $announced = false;
     public private(set) bool $processingInput = false;
+    public private(set) float $lastActivityAt;
     private ?float $queuedPingAt = null;
     private ?float $sentPingAt = null;
     private bool $shutdownInitiated = false;
 
     public function __construct(
         public readonly TransportConnectionInterface $connection,
-        public private(set) float $lastActivityAt,
+        private readonly MonotonicClockInterface $clock,
+        private readonly bool $cooperative,
     ) {
+        $this->lastActivityAt = $this->nowMs();
         $this->watchers = new SessionWatchers();
         $this->application = $connection->application;
     }
@@ -51,15 +55,21 @@ final class ActiveSession
         $this->announced = true;
     }
 
-    public function recordActivity(float $now): void
+    private function nowMs(): float
     {
-        $this->lastActivityAt = $now;
+        return $this->clock->nowNanoseconds() / 1_000_000;
     }
 
     /** @param \Closure(Message): void $onMessage */
     public function receiveBytes(string $bytes, \Closure $onMessage): void
     {
+        $this->lastActivityAt = $this->nowMs();
         $this->processInput(fn () => $this->connection->receiveBytes($bytes, $onMessage));
+        if (!$this->connection->awaitingPong) {
+            $this->clearHeartbeat();
+        } elseif ($this->cooperative) {
+            $this->resumeHeartbeat();
+        }
     }
 
     /**
@@ -77,16 +87,21 @@ final class ActiveSession
         }
     }
 
-    public function pingQueued(float $now): void
+    public function queuePing(string $payload): bool
     {
-        $this->queuedPingAt = $now;
+        if (!$this->connection->ping($payload)->accepted) {
+            return false;
+        }
+
+        $this->queuedPingAt = $this->nowMs();
+        return true;
     }
 
-    public function afterFlush(float $now): void
+    public function afterFlush(): void
     {
         if ($this->connection->pingSent && $this->queuedPingAt !== null) {
             $this->queuedPingAt = null;
-            $this->sentPingAt = $now;
+            $this->sentPingAt = $this->nowMs();
         }
     }
 
@@ -95,8 +110,24 @@ final class ActiveSession
         $this->queuedPingAt = $this->sentPingAt = null;
     }
 
+    /** Exclude time when the handler owned both I/O directions, keeping the time already spent waiting. */
+    private function resumeHeartbeat(): void
+    {
+        $paused = $this->nowMs() - $this->lastActivityAt;
+        if ($this->queuedPingAt !== null) {
+            $this->queuedPingAt += $paused;
+        }
+        if ($this->sentPingAt !== null) {
+            $this->sentPingAt += $paused;
+        }
+    }
+
     public function heartbeatFailure(float $now, int $timeoutMs): ?CloseInfo
     {
+        if ($this->processingInput) {
+            return null;
+        }
+
         if ($this->queuedPingAt !== null && $now - $this->queuedPingAt >= $timeoutMs) {
             return CloseInfo::transport('WebSocket ping write timeout.');
         }

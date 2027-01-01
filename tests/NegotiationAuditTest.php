@@ -42,12 +42,18 @@ it('validates proposed subprotocols across all header lines', function (string $
     'duplicated protocol' => ["chat\r\nSec-WebSocket-Protocol: chat", 400],
 ]);
 
-it('checks percent escapes in the complete resource name', function (string $target, int $status): void {
+it('checks URI characters and percent escapes in the complete resource name', function (string $target, int $status): void {
     $request = auditUpgradeRequest('X-Test: ok', $target);
     $response = (new Handshake(new WebSocketOptions()))->accept($request);
     expect($response->status)->toBe($status);
 })->with([
     'valid query' => ['/ws?room=a%20b', 101],
+    'query with reserved separators' => ["/ws?next=/a?b:c@d&tag=!\$'()*+,;=~-._", 101],
+    'escaped UTF-8 and brackets' => ['https://[::1]/ws?name%5B%5D=%D1%8F', 101],
+    'unescaped path delimiter' => ['/ws\room', 400],
+    'invalid query character' => ['/ws?room={id}', 400],
+    'unescaped UTF-8' => ['https://example.test/ws?room=чат', 400],
+    'absolute target fragment' => ['https://example.test/ws?room=a#b', 400],
     'incomplete escape' => ['/ws?room=%A', 400],
     'invalid absolute query' => ['https://example.test/ws?room=%GG', 400],
 ]);

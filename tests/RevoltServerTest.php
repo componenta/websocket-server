@@ -16,6 +16,7 @@ use Componenta\WebSocket\Loop\RevoltEventLoop;
 use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Protocol\Frame;
 use Componenta\WebSocket\Protocol\FrameCodec;
+use Componenta\WebSocket\Protocol\FrameCodecInterface;
 use Componenta\WebSocket\Protocol\Handshake\Handshake;
 use Componenta\WebSocket\Protocol\Message;
 use Componenta\WebSocket\Protocol\MessageAssemblerFactory;
@@ -26,6 +27,17 @@ use Componenta\WebSocket\Socket\StreamSocket;
 use Componenta\WebSocket\Socket\StreamSocketListener;
 use Componenta\WebSocket\Transport\Server;
 use Revolt\EventLoop;
+use Revolt\EventLoop\Suspension;
+
+function suspendRevoltHandler(?Suspension &$waiting): void
+{
+    $waiting = EventLoop::getSuspension();
+    try {
+        $waiting->suspend();
+    } finally {
+        $waiting = null;
+    }
+}
 
 /** @template T @param Closure(): (T|null) $result @return T */
 function awaitRevoltTestResult(Closure $result): mixed
@@ -94,7 +106,7 @@ final class RevoltTestPeer
 }
 
 /** @return array{Server, string} */
-function revoltTestServer(int $drainTimeoutMs): array
+function revoltTestServer(WebSocketOptions $options, FrameCodecInterface $codec = new FrameCodec()): array
 {
     $stream = stream_socket_server('tcp://127.0.0.1:0');
     $address = stream_socket_get_name($stream, false);
@@ -107,11 +119,10 @@ function revoltTestServer(int $drainTimeoutMs): array
         }
     };
     $clock = new MonotonicClock();
-    $options = new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: $drainTimeoutMs);
     $errors = new WebSocketErrorContextFactory();
     $server = new Server(
         $options, $factory, new RevoltEventLoop($clock), new Handshake($options),
-        new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+        new ConnectionFactory($codec, $options, new MessageAssemblerFactory()),
         new PendingConnectionFactory($clock), new SafeWebSocketApplicationInvoker($errors), $errors, $clock,
     );
 
@@ -123,38 +134,41 @@ final class RevoltTestApplication implements WebSocketApplicationInterface
     public array $closed = [];
     public array $errors = [];
 
-    public function __construct(private readonly Closure $onConnect, private readonly Closure $onMessage) {}
+    public function __construct(
+        private readonly ?Closure $onConnect = null,
+        private readonly ?Closure $onMessage = null,
+        private readonly ?Closure $onDisconnect = null,
+        private readonly ?Closure $onFailure = null,
+    ) {}
 
     public function connected(ConnectionInterface $connection): void
     {
-        ($this->onConnect)($connection);
+        $this->onConnect?->__invoke($connection);
     }
 
     public function received(ConnectionInterface $connection, Message $message): void
     {
-        ($this->onMessage)($connection, $message);
+        $this->onMessage?->__invoke($connection, $message);
     }
 
     public function disconnected(ConnectionInterface $connection, CloseInfo $close): void
     {
         $this->closed[$connection->request->target][] = $close;
+        $this->onDisconnect?->__invoke($connection);
     }
 
     public function failed(WebSocketErrorContextInterface $context): void
     {
         $this->errors[] = $context;
+        $this->onFailure?->__invoke($context);
     }
 }
 
 it('keeps client input ordered across Fiber suspension while another client echoes', function (bool $onConnect, bool $throws) {
-    [$server, $address] = revoltTestServer(0);
+    [$server, $address] = revoltTestServer(new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0));
     $waiting = null;
     $messages = [];
-    $suspend = static function () use (&$waiting): void {
-        $waiting = EventLoop::getSuspension();
-        $waiting->suspend();
-        $waiting = null;
-    };
+    $suspend = static function () use (&$waiting): void { suspendRevoltHandler($waiting); };
     $app = new RevoltTestApplication(
         static function (ConnectionInterface $connection) use ($onConnect, $suspend): void {
             if ($onConnect && $connection->request->target === '/ws?a') {
@@ -215,17 +229,142 @@ it('keeps client input ordered across Fiber suspension while another client echo
     'received suspends and throws' => [false, true],
 ]);
 
+it('keeps a suspended handler alive while another peer misses its heartbeat', function (bool $onConnect): void {
+    [$server, $address] = revoltTestServer(new WebSocketOptions(
+        heartbeatIntervalMs: 20, pongTimeoutMs: 150, shutdownDrainTimeoutMs: 0,
+    ));
+    $waiting = null;
+    $suspend = static function (ConnectionInterface $connection) use (&$waiting): void {
+        if ($connection->request->target === '/ws?busy') {
+            suspendRevoltHandler($waiting);
+            $connection->sendText('resumed');
+        }
+    };
+    $app = new RevoltTestApplication(
+        onConnect: $onConnect ? $suspend : null,
+        onMessage: $onConnect ? null : $suspend,
+    );
+    EventLoop::defer(static fn () => $server->run($app));
+    $busy = $silent = null;
+    try {
+        $busy = new RevoltTestPeer($address, 'busy');
+        $busy->awaitUpgrade();
+        if (!$onConnect) {
+            $ping = $busy->awaitFrame();
+            expect($ping->opcode)->toBe(Opcode::PING);
+            $busy->send(Opcode::TEXT, 'work');
+        }
+        awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
+        if (!$onConnect) {
+            // The Pong is on the wire, but the handler still owns the decoder.
+            $busy->send(Opcode::PONG, $ping->payload);
+        }
+
+        $silent = new RevoltTestPeer($address, 'silent');
+        $silent->awaitUpgrade();
+        expect($silent->awaitFrame()->opcode)->toBe(Opcode::PING);
+        $timeout = awaitRevoltTestResult(static fn () => $app->closed['/ws?silent'][0] ?? null);
+        expect($timeout->reason)->toBe('WebSocket pong timeout.')
+            ->and($app->closed)->not->toHaveKey('/ws?busy');
+
+        $resume = $waiting;
+        $waiting = null;
+        $resume->resume();
+        expect($busy->awaitFrame()->payload)->toBe('resumed')
+            ->and($busy->awaitFrame()->opcode)->toBe(Opcode::PING)
+            ->and($app->errors)->toBe([]);
+    } finally {
+        $waiting?->resume();
+        $server->stop();
+        $busy?->close();
+        $silent?->close();
+        EventLoop::run();
+    }
+})->with(['connected' => true, 'received with an outstanding Ping' => false]);
+
+it('continues heartbeats when a timed out peer suspends in disconnected', function (): void {
+    [$server, $address] = revoltTestServer(new WebSocketOptions(
+        heartbeatIntervalMs: 20, pongTimeoutMs: 100, shutdownDrainTimeoutMs: 0,
+    ));
+    $waiting = null;
+    $app = new RevoltTestApplication(
+        onDisconnect: static function (ConnectionInterface $connection) use (&$waiting): void {
+            if ($connection->request->target === '/ws?first') {
+                suspendRevoltHandler($waiting);
+            }
+        },
+    );
+    EventLoop::defer(static fn () => $server->run($app));
+    $first = $second = null;
+    try {
+        $first = new RevoltTestPeer($address, 'first');
+        $first->awaitUpgrade();
+        expect($first->awaitFrame()->opcode)->toBe(Opcode::PING);
+        awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
+
+        $second = new RevoltTestPeer($address, 'second');
+        $second->awaitUpgrade();
+        expect($second->awaitFrame()->opcode)->toBe(Opcode::PING);
+        $timeout = awaitRevoltTestResult(static fn () => $app->closed['/ws?second'][0] ?? null);
+        expect($timeout->reason)->toBe('WebSocket pong timeout.')
+            ->and($app->closed['/ws?first'])->toHaveCount(1)
+            ->and($app->errors)->toBe([]);
+    } finally {
+        $waiting?->resume();
+        $server->stop();
+        $first?->close();
+        $second?->close();
+        EventLoop::run();
+    }
+});
+
+it('isolates a failed control write before suspending its error reporter', function (bool $ping): void {
+    $failure = new RuntimeException('Control frame encoder failed.');
+    $codec = $this->createStub(FrameCodecInterface::class);
+    $codec->method('encodedSize')->willThrowException($failure);
+    [$server, $address] = revoltTestServer(new WebSocketOptions(
+        heartbeatIntervalMs: $ping ? 20 : 0, idleTimeoutMs: $ping ? 0 : 20, shutdownDrainTimeoutMs: 0,
+    ), $codec);
+    $waiting = null;
+    $app = new RevoltTestApplication(
+        onFailure: static function () use (&$waiting): void {
+            if ($waiting === null) {
+                suspendRevoltHandler($waiting);
+            }
+        },
+    );
+    EventLoop::defer(static fn () => $server->run($app));
+    $first = $second = null;
+    try {
+        $first = new RevoltTestPeer($address, 'first');
+        $first->awaitUpgrade();
+        awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
+        $second = new RevoltTestPeer($address, 'second');
+        $second->awaitUpgrade();
+        awaitRevoltTestResult(static fn () => $app->closed['/ws?second'][0] ?? null);
+        expect($app->errors)->toHaveCount(2)
+            ->and($app->errors[0]->error)->toBe($failure)
+            ->and($app->errors[0]->connection->request->target)->toBe('/ws?first')
+            ->and($app->errors[1]->connection->request->target)->toBe('/ws?second');
+    } finally {
+        $waiting?->resume();
+        $server->stop();
+        $first?->close();
+        $second?->close();
+        EventLoop::run();
+    }
+    expect($app->closed['/ws?first'])->toHaveCount(1);
+})->with(['Ping' => true, 'idle Close' => false]);
+
 it('lets the shared scheduler tick while draining and closes a suspended session once', function (bool $acknowledge) {
-    [$server, $address] = revoltTestServer(175);
+    [$server, $address] = revoltTestServer(new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 175));
     $returned = false;
     $waiting = null;
     $closedOnResume = null;
     $app = new RevoltTestApplication(
         static fn () => null,
         static function (ConnectionInterface $connection) use (&$waiting, &$closedOnResume): void {
-            $waiting = EventLoop::getSuspension();
-            $waiting->suspend();
-            $waiting = null;
+            suspendRevoltHandler($waiting);
             $closedOnResume = !$connection->sendText('late')->accepted;
         },
     );

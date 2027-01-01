@@ -6,6 +6,7 @@ namespace Componenta\WebSocket\Protocol\Handshake;
 
 use Componenta\Http\Header;
 use Componenta\WebSocket\Config\WebSocketOptionsInterface;
+use Componenta\WebSocket\Protocol\ResourceName;
 
 final readonly class Handshake implements HandshakeInterface
 {
@@ -33,16 +34,15 @@ final readonly class Handshake implements HandshakeInterface
 
         $headers = $request->headers;
 
-        if (!HandshakeOfferValidator::isValid($headers['sec-websocket-protocol'] ?? null, $headers['sec-websocket-extensions'] ?? null)) {
-            return $this->reject(400, 'Bad Request', $request);
+        // This endpoint accepts no request body and cannot honor expectations
+        // such as 100-continue before switching protocols (RFC 9110 §7.8).
+        if (isset($headers['expect']) && trim($headers['expect'], " \t,") !== '') {
+            return $this->reject(417, 'Expectation Failed', $request);
         }
 
-        if (!$this->containsHeaderToken($headers['upgrade'] ?? null, 'websocket')) {
-            return $this->reject(400, 'Missing WebSocket upgrade header', $request);
-        }
-
-        if (!$this->containsHeaderToken($headers['connection'] ?? null, 'upgrade')) {
-            return $this->reject(400, 'Missing connection upgrade token', $request);
+        $offerError = HandshakeOfferValidator::error($headers);
+        if ($offerError !== null) {
+            return $this->reject(400, $offerError, $request);
         }
 
         if (($headers['sec-websocket-version'] ?? '') !== '13') {
@@ -130,12 +130,10 @@ final readonly class Handshake implements HandshakeInterface
         }
 
         $target = $matches['target'];
-        if (str_contains($target, '#') || preg_match('/%(?![0-9A-Fa-f]{2})/', $target) !== 0) {
-            return null;
-        }
-
         if (str_starts_with($target, '/')) {
-            $path = explode('?', $target, 2)[0];
+            $parts = explode('?', $target, 2);
+            $path = $parts[0];
+            $query = $parts[1] ?? null;
         } else {
             if (preg_match('~\Ahttps?://([^/?#]+)~i', $target, $authority) !== 1
                 || !$this->isValidAuthority($authority[1])
@@ -143,7 +141,7 @@ final readonly class Handshake implements HandshakeInterface
                 return null;
             }
             $parts = parse_url($target);
-            if ($parts === false || !isset($parts['host']) || isset($parts['user'])) {
+            if ($parts === false || !isset($parts['host']) || isset($parts['user']) || isset($parts['fragment'])) {
                 return null;
             }
             // RFC 9112 section 3.2.2: the request-target is authoritative
@@ -151,6 +149,11 @@ final readonly class Handshake implements HandshakeInterface
             // to application routing or authorization.
             $headers['host'] = $authority[1];
             $path = $parts['path'] ?? '/';
+            $query = $parts['query'] ?? null;
+        }
+
+        if (!ResourceName::isValid($path, $query)) {
+            return null;
         }
 
         return new HandshakeRequest($matches['method'], $target, $path, $headers);
@@ -200,25 +203,6 @@ final readonly class Handshake implements HandshakeInterface
         }
 
         return new HandshakeResponse(false, $status, $response . "\r\n" . $body, $request);
-    }
-
-    private function containsHeaderToken(?string $value, string $token): bool
-    {
-        if ($value === null) {
-            return false;
-        }
-
-        if (strcasecmp($value, $token) === 0) {
-            return true;
-        }
-
-        foreach (explode(',', $value) as $part) {
-            if (strcasecmp(trim($part), $token) === 0) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private function isValidKey(?string $key): bool
