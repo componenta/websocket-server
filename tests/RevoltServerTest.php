@@ -240,6 +240,58 @@ it('keeps client input ordered across Fiber suspension while another client echo
     'received suspends and throws' => [false, true],
 ]);
 
+it('releases closed peers and loop registrations across repeated handler suspensions', function (): void {
+    $initial = EventLoop::getIdentifiers();
+    [$server, $address] = revoltTestServer(new WebSocketOptions(
+        maxConnections: 1, heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0,
+    ));
+    $handles = [];
+    $pending = 0;
+    $app = new RevoltTestApplication(
+        onConnect: static function (ConnectionInterface $connection) use (&$handles): void {
+            $handles[] = WeakReference::create($connection);
+        },
+        onMessage: static function (ConnectionInterface $connection, Message $message) use (&$pending): void {
+            ++$pending;
+            try {
+                $resume = EventLoop::getSuspension();
+                EventLoop::defer($resume->resume(...));
+                $resume->suspend();
+                $connection->send($message);
+            } finally {
+                --$pending;
+            }
+        },
+    );
+    EventLoop::defer(static fn () => $server->run($app));
+    $peer = null;
+    try {
+        for ($i = 0; $i < 12; ++$i) {
+            $peer = new RevoltTestPeer($address, (string) $i);
+            $peer->awaitUpgrade();
+            for ($n = 0; $n < 3; ++$n) {
+                $peer->send(Opcode::TEXT, "$i/$n");
+                expect($peer->awaitFrame()->payload)->toBe("$i/$n");
+            }
+            $peer->send(Opcode::CLOSE, '');
+            expect($peer->awaitFrame()->opcode)->toBe(Opcode::CLOSE);
+            $peer->close();
+            expect($app->closed["/ws?$i"])->toHaveCount(1)
+                ->and($pending)->toBe(0);
+        }
+        expect($app->errors)->toBe([])
+            ->and($handles)->toHaveCount(12);
+        foreach ($handles as $handle) {
+            expect($handle->get())->toBeNull();
+        }
+    } finally {
+        $server->stop();
+        $peer?->close();
+        EventLoop::run();
+    }
+    expect(EventLoop::getIdentifiers())->toBe($initial);
+});
+
 it('keeps a suspended handler alive while another peer misses its heartbeat', function (bool $onConnect): void {
     [$server, $address] = revoltTestServer(new WebSocketOptions(
         heartbeatIntervalMs: 20, pongTimeoutMs: 150, shutdownDrainTimeoutMs: 0,

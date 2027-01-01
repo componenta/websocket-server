@@ -1,5 +1,21 @@
 [
   {
+    "id": "text-frame-prefix",
+    "file": "Protocol/FrameCodec.php",
+    "original": "if ($available > 0 && $assembler !== null) {",
+    "replacement": "if (false) {",
+    "test": "TextMessageTest.php",
+    "filter": "rejects invalid text on the first impossible byte"
+  },
+  {
+    "id": "text-fragment-tail",
+    "file": "Protocol/MessageAssembler.php",
+    "original": "$this->textTail . $frame->payload",
+    "replacement": "$frame->payload",
+    "test": "TextMessageTest.php",
+    "filter": "keeps split characters independent"
+  },
+  {
     "id": "retire-read-error",
     "file": "Transport/Server.php",
     "original": "$this->closeConnection($state, $session, CloseInfo::transport($reason),\n                readFailure: new \\RuntimeException($reason));",

@@ -9,11 +9,14 @@ use Componenta\WebSocket\Exception\ProtocolException;
 final class MessageAssembler implements MessageAssemblerInterface, FragmentStateInterface
 {
     public bool $assembling {
-        get => $this->fragmentOpcode !== null;
+        get => $this->fragmentOpcode !== null || $this->checkedBytes > 0;
     }
 
     private ?Opcode $fragmentOpcode = null;
     private string $fragmentPayload = '';
+    private string $textTail = '';
+    private int $checkedBytes = 0;
+    private ?string $partialTail = null;
 
     public int $bufferedBytes {
         get => strlen($this->fragmentPayload);
@@ -25,6 +28,9 @@ final class MessageAssembler implements MessageAssemblerInterface, FragmentState
 
     public function push(Frame $frame): ?Message
     {
+        $this->checkedBytes = 0;
+        $this->partialTail = null;
+
         return match ($frame->opcode) {
             Opcode::TEXT,
             Opcode::BINARY => $this->pushDataFrame($frame),
@@ -37,6 +43,28 @@ final class MessageAssembler implements MessageAssemblerInterface, FragmentState
     {
         $this->fragmentOpcode = null;
         $this->fragmentPayload = '';
+        $this->textTail = '';
+        $this->checkedBytes = 0;
+        $this->partialTail = null;
+    }
+
+    /** @internal Offset in the current incomplete frame, or null for non-text input. */
+    public function textOffset(Opcode $opcode): ?int
+    {
+        if (($opcode === Opcode::TEXT && $this->fragmentOpcode === null)
+            || ($opcode === Opcode::CONTINUATION && $this->fragmentOpcode === Opcode::TEXT)
+        ) {
+            return $this->checkedBytes;
+        }
+
+        return null;
+    }
+
+    /** @internal A preview never commits bytes to the message before the frame arrives. */
+    public function checkPartialText(string $bytes): void
+    {
+        $this->partialTail = self::validateText(Opcode::TEXT, ($this->partialTail ?? $this->textTail) . $bytes, false);
+        $this->checkedBytes += strlen($bytes);
     }
 
     private function pushDataFrame(Frame $frame): ?Message
@@ -46,10 +74,9 @@ final class MessageAssembler implements MessageAssemblerInterface, FragmentState
         }
 
         $this->assertPayloadSize(strlen($frame->payload));
+        $this->textTail = self::validateText($frame->opcode, $frame->payload, $frame->final);
 
         if ($frame->final) {
-            $this->assertTextPayload($frame->opcode, $frame->payload);
-
             return new Message($frame->opcode, $frame->payload);
         }
 
@@ -67,15 +94,14 @@ final class MessageAssembler implements MessageAssemblerInterface, FragmentState
         }
 
         $this->assertPayloadSize(strlen($this->fragmentPayload) + strlen($frame->payload));
+        $this->textTail = self::validateText($opcode, $this->textTail . $frame->payload, $frame->final);
         $this->fragmentPayload .= $frame->payload;
 
         if (!$frame->final) {
             return null;
         }
 
-        $payload = $this->fragmentPayload;
-        $this->assertTextPayload($opcode, $payload);
-        $message = new Message($opcode, $payload);
+        $message = new Message($opcode, $this->fragmentPayload);
         $this->reset();
 
         return $message;
@@ -91,10 +117,21 @@ final class MessageAssembler implements MessageAssemblerInterface, FragmentState
         }
     }
 
-    private function assertTextPayload(Opcode $opcode, string $payload): void
+    /** Return only the unfinished UTF-8 character, at most three bytes (RFC 3629 §4). */
+    private static function validateText(Opcode $opcode, string $payload, bool $final): string
     {
         if ($opcode !== Opcode::TEXT || preg_match('//u', $payload) === 1) {
-            return;
+            return '';
+        }
+
+        if (!$final && preg_match('/(?:
+            [\xc2-\xf4]
+            | \xe0[\xa0-\xbf] | [\xe1-\xec\xee-\xef][\x80-\xbf] | \xed[\x80-\x9f]
+            | (?:\xf0[\x90-\xbf] | [\xf1-\xf3][\x80-\xbf] | \xf4[\x80-\x8f])[\x80-\xbf]?
+        )\z/x', substr($payload, -3), $tail) === 1
+            && preg_match('//u', substr($payload, 0, -strlen($tail[0]))) === 1
+        ) {
+            return $tail[0];
         }
 
         throw new ProtocolException(

@@ -60,6 +60,7 @@ final class FrameCodec implements FrameCodecInterface
         string &$buffer,
         bool $expectMasked = true,
         int $maxPayloadSize = 1_048_576,
+        ?MessageAssembler $assembler = null,
     ): ?Frame {
         $bufferLength = strlen($buffer);
 
@@ -158,7 +159,19 @@ final class FrameCodec implements FrameCodecInterface
 
         $maskLength = $masked ? 4 : 0;
 
-        if ($bufferLength - $offset - $maskLength < $payloadLength) {
+        $available = $bufferLength - $offset - $maskLength;
+        if ($available < $payloadLength) {
+            if ($available > 0 && $assembler !== null) {
+                $checked = $assembler->textOffset($opcode);
+                if ($checked !== null && $checked < $available) {
+                    $part = substr($buffer, $offset + $maskLength + $checked);
+                    if ($masked) {
+                        $key = substr($buffer, $offset, 4);
+                        $part = $this->mask($part, substr($key . $key, $checked % 4, 4));
+                    }
+                    $assembler->checkPartialText($part);
+                }
+            }
             return null;
         }
 

@@ -113,6 +113,8 @@ The endpoint rejects requests declaring a body or using transfer encoding with H
 
 The incoming frame limit applies to control frames as well. The server uses up to eight bytes for its heartbeat payload. A peer can send an empty Close payload when the configured limit is one byte. The default `FrameCodec` rejects fragmented control frames and control frames over 125 bytes. Both `encodedSize()` and `encode()` throw `InvalidArgumentException` for these frames.
 
+The default server rejects impossible UTF-8 byte sequences in text messages with code 1007, even before a frame or fragmented message is complete. A character can span multiple reads or frames, including a Ping between fragments. Standalone frame decoding still waits for the full frame. Custom codecs and assemblers keep their existing interfaces and control when they validate text.
+
 ## Registered Services
 
 The provider factories accept `Componenta\Config\ContainerValue` from Config 4.1. They resolve dependencies through `service()` and read options directly from the configuration. The application resolver uses the underlying PSR-11 container for service IDs, including callable and router bindings.
@@ -133,6 +135,8 @@ The provider factories accept `Componenta\Config\ContainerValue` from Config 4.1
 The default server uses stream sockets and a select-based event loop. IPv6 bind addresses may be supplied with or without brackets. A stopped server does not stop unrelated loop work. Registered timers, watchers, their owning event loop, and live stream socket and listener wrappers cannot be cloned. Default stream wrappers reject resources that refuse nonblocking mode; on construction failure the supplied resource remains owned by its caller. Pending handshake read errors are reported without announcing an application connection. Native stream I/O failures return typed error results even with a caller diagnostic handler installed; that handler is restored after the operation. Shutdown I/O errors are reported separately from ordinary EOF. Error reporting is best effort: failure to construct an error context or invoke the reporter does not stop other sessions or interrupt cleanup. An unexpected exception from a custom application invoker is handled as an application failure, not as a client protocol violation. `MAX_CONNECTIONS` is an application admission limit, not a guarantee that the operating system or `stream_select()` can support that many file descriptors. Unselectable sockets are rejected at admission. For larger deployments, provide a compatible selector or event loop.
 
 Fatal failures during listener creation, polling or loop callbacks reach the caller of `run()` as the original throwable after cleanup. The application receives a best-effort `failed()` notification with phase `LISTEN`, `SELECT` or `LOOP`. A CLI launcher can let that exception propagate for a nonzero exit status. Normal stops return normally, and failures scoped to a single connection are handled inside the server.
+
+On a terminal socket read or write failure the server removes the session and closes the socket before calling `failed()`. The connection handle rejects new writes. A shutdown I/O failure keeps its transport cause even if the reporter suspends beyond the drain deadline. A failed operation that still allows a closing handshake, such as a Pong that cannot fit in the queue, starts closing before notifying the application. The original close code is preserved.
 
 ## Revolt event loop
 

@@ -16,6 +16,7 @@ final class FrameCodecBench
     private Frame $small;
     private Frame $large;
     private string $smallWire;
+    private string $smallReply;
     private string $largeWire;
 
     public function setUpSmall(): void
@@ -24,6 +25,7 @@ final class FrameCodecBench
         $this->small = new Frame(Opcode::BINARY, str_repeat("\x01\xfe\x42\xab", 16));
         // Independent expected wire data; the decoder is not fed its own encoder output.
         $this->smallWire = "\x82\xc0mask" . str_repeat("\x6c\x9f\x31\xc0", 16);
+        $this->smallReply = "\x82\x40" . $this->small->payload;
     }
 
     public function setUpLarge(): void
@@ -41,6 +43,17 @@ final class FrameCodecBench
         $wire = $this->codec->encode($this->small, true, 'mask');
         if ($wire !== $this->smallWire) {
             throw new \RuntimeException('Incorrect encoded frame.');
+        }
+    }
+
+    #[Bench\BeforeMethods('setUpSmall')]
+    #[Bench\Revs(20_000)]
+    public function benchSizeAndEncodeSmallUnmasked(): void
+    {
+        $size = $this->codec->encodedSize($this->small);
+        $wire = $this->codec->encode($this->small);
+        if ($size !== 66 || $wire !== $this->smallReply) {
+            throw new \RuntimeException('Incorrect server frame size or payload.');
         }
     }
 
