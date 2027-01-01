@@ -71,12 +71,17 @@ final class ActiveSession
         return $failures;
     }
 
-    /** Finish every cleanup step before an application error reporter can suspend. */
-    public function retire(CloseInfo $close): void
+    public function cancelWatchers(): void
     {
         foreach ($this->watchers->cancelAll() as $error) {
             $this->recordFailure(WebSocketErrorPhase::SHUTDOWN, $error);
         }
+    }
+
+    /** Finish every cleanup step before an application error reporter can suspend. */
+    public function retire(CloseInfo $close): void
+    {
+        $this->cancelWatchers();
         try {
             $this->connection->setWriteNotifier(null);
         } catch (\Throwable $error) {

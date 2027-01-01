@@ -233,7 +233,7 @@ describe('WebSocket server', function () {
             ->and($frame?->payload)->toBe('relay');
     });
 
-    it('disconnects a failed application even when its close frame does not fit in the queue', function () {
+    it('disconnects a failed application before reporting when its close frame does not fit', function () {
         $clock = new ServerBackpressureClock(stepMs: 1);
         $options = new WebSocketOptions(maxOutgoingBufferSize: 8, heartbeatIntervalMs: 0, closeHandshakeTimeoutMs: 2, selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
         $socket = new ServerScriptedSocket('client', '127.0.0.1:10001', [
@@ -245,10 +245,10 @@ describe('WebSocket server', function () {
         $application = new class($server) implements WebSocketApplicationInterface {
             public ?CloseInfo $close = null;
             public array $errors = [];
+            public ?bool $lateClose = null;
             public function __construct(private WebSocketServerInterface $server) {}
             public function connected(ConnectionInterface $connection): void
             {
-                $connection->sendText('123456');
                 throw new RuntimeException('application failed');
             }
             public function received(ConnectionInterface $connection, Message $message): void {}
@@ -260,13 +260,15 @@ describe('WebSocket server', function () {
             public function failed(WebSocketErrorContextInterface $context): void
             {
                 $this->errors[] = $context;
+                $this->lateClose = $context->connection?->close()->accepted;
             }
         };
         $loop->delay(100, fn () => $server->stop());
 
         $server->run($application);
 
-        expect($application->close?->code)->toBe(CloseCode::ABNORMAL)
+        expect($application->lateClose)->toBeFalse()
+            ->and($application->close?->code)->toBe(CloseCode::ABNORMAL)
             ->and($application->close?->clean)->toBeFalse()
             ->and($application->errors)->toHaveCount(1)
             ->and($application->errors[0]->phase)->toBe(WebSocketErrorPhase::APPLICATION)
@@ -329,7 +331,7 @@ describe('WebSocket server', function () {
         'separate reads' => [false],
     ]);
 
-    it('finishes socket cleanup before reporting a failed reader cancellation', function () {
+    it('finishes socket cleanup before reporting a failed reader cancellation', function (bool $shutdown) {
         $clock = new ServerBackpressureClock(stepMs: 1);
         $options = new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0);
         $socket = new ServerScriptedSocket('client', 'local', [
@@ -354,6 +356,9 @@ describe('WebSocket server', function () {
         $server = serverTestRuntime($options, new ServerQueueListener('listener', $socket), $clock, $loop);
         $reports = [];
         $app = $this->createStub(WebSocketApplicationInterface::class);
+        if ($shutdown) {
+            $app->method('connected')->willReturnCallback($server->stop(...));
+        }
         $app->method('failed')->willReturnCallback(static function (WebSocketErrorContextInterface $error) use ($socket, &$reports): void {
             $connection = $error->connection;
             $reports[] = [$error->phase, $socket->closed, $connection->state, $connection->sendText('late')->accepted];
@@ -362,20 +367,27 @@ describe('WebSocket server', function () {
 
         $server->run($app);
 
-        expect($reports)->toBe([
-            [WebSocketErrorPhase::READ, true, ConnectionState::CLOSED, false],
-            [WebSocketErrorPhase::SHUTDOWN, true, ConnectionState::CLOSED, false],
+        $cancelled = [WebSocketErrorPhase::SHUTDOWN, true, ConnectionState::CLOSED, false];
+        expect($reports)->toBe($shutdown ? [$cancelled] : [
+            [WebSocketErrorPhase::READ, true, ConnectionState::CLOSED, false], $cancelled,
         ]);
-    });
+    })->with(['read failure' => false, 'server stop' => true]);
 
-    it('reports the original input error before a synchronous close registration failure', function (bool $protocol, bool $timer) {
+    it('reports the original input error before a synchronous close registration failure', function (string $stage, bool $timer) {
         $clock = new ServerBackpressureClock(stepMs: 1);
         $options = new WebSocketOptions(maxOutgoingBufferSize: 32, heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0);
-        $input = $protocol ? serverTestClientFrame(Opcode::TEXT, 'bad', masked: false)
-            : serverTestClientFrame(Opcode::PING, str_repeat('p', 32));
+        $input = match ($stage) {
+            'protocol' => serverTestClientFrame(Opcode::TEXT, 'bad', masked: false),
+            'overflow' => serverTestClientFrame(Opcode::PING, str_repeat('p', 32)),
+            default => serverTestClientFrame(Opcode::TEXT, 'hello'),
+        };
         $socket = new ServerScriptedSocket('client', 'local', [
             new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
             new SocketReadResult(SocketReadStatus::DATA, $input),
+        ], [
+            new SocketWriteResult(SocketWriteStatus::WRITTEN),
+            new SocketWriteResult(SocketWriteStatus::BLOCKED),
+            new SocketWriteResult(SocketWriteStatus::BLOCKED),
         ]);
         $failure = new RuntimeException('Close registration failed.');
         $delegate = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
@@ -390,20 +402,47 @@ describe('WebSocket server', function () {
             return $delegate->delay($ms, $callback);
         });
         $loop->method('onWritable')->willThrowException($failure);
-        $server = serverTestRuntime($options, new ServerQueueListener('listener', $socket), $clock, $loop);
-        $application = new ServerRuntimeApplication(stopOnDisconnected: true);
-        $application->server = $server;
+        $cause = new RuntimeException('Handler failed.');
+        $invoker = serverTestApplicationInvoker();
+        $app = $this->createStub(WebSocketApplicationInterface::class);
+        $phase = WebSocketErrorPhase::READ;
+        if ($stage === 'custom') {
+            $delegateInvoker = $invoker;
+            $invoker = $this->createStub(WebSocketApplicationInvokerInterface::class);
+            $invoker->method('connected')->willThrowException($cause);
+            $invoker->method('failed')->willReturnCallback($delegateInvoker->failed(...));
+            $invoker->method('disconnected')->willReturnCallback($delegateInvoker->disconnected(...));
+            $phase = WebSocketErrorPhase::APPLICATION;
+        } elseif ($stage === 'connected' || $stage === 'received') {
+            $app->method($stage)->willThrowException($cause);
+            $phase = WebSocketErrorPhase::APPLICATION;
+        }
+        $server = serverTestRuntime($options, new ServerQueueListener('listener', $socket), $clock, $loop, invoker: $invoker);
+        $events = [];
+        $errors = [];
+        $app->method('failed')->willReturnCallback(static function ($context) use (&$events, &$errors): void {
+            $events[] = $context->phase;
+            $errors[] = $context->error;
+        });
+        $app->method('disconnected')->willReturnCallback(static function () use (&$events, $server): void {
+            $events[] = 'disconnected';
+            $server->stop();
+        });
         $delegate->delay(100, $server->stop(...));
 
-        $server->run($application);
+        $server->run($app);
 
-        expect(array_column($application->errors, 'phase'))->toBe([WebSocketErrorPhase::READ, WebSocketErrorPhase::WRITE])
-            ->and($application->errors[0]->error->getMessage())->toBe($protocol
-                ? 'Client WebSocket frames must be masked.' : 'Unable to queue WebSocket pong frame.')
-            ->and($application->errors[1]->error)->toBe($failure)
-            ->and($application->disconnected)->toBe(1)
+        expect($events)->toBe([$phase, WebSocketErrorPhase::WRITE, 'disconnected'])
+            ->and($errors[1])->toBe($failure)
             ->and($socket->closed)->toBeTrue();
-    })->with(['invalid frame' => true, 'Pong overflow' => false])->with(['timer' => true, 'writer' => false]);
+        if ($phase === WebSocketErrorPhase::APPLICATION) {
+            expect($errors[0])->toBe($cause);
+        } else {
+            expect($errors[0]->getMessage())->toBe($stage === 'protocol'
+                ? 'Client WebSocket frames must be masked.' : 'Unable to queue WebSocket pong frame.');
+        }
+    })->with(['protocol', 'overflow', 'connected', 'received', 'custom'])
+        ->with(['timer' => true, 'writer' => false]);
 
     it('prevents error callbacks from replacing an input failure with an ordinary close', function (int $code) {
         $clock = new ServerBackpressureClock();

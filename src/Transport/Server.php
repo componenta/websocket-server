@@ -6,6 +6,7 @@ namespace Componenta\WebSocket\Transport;
 
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactoryInterface;
 use Componenta\WebSocket\Application\Error\WebSocketErrorPhase;
+use Componenta\WebSocket\Application\SafeWebSocketApplicationInvoker;
 use Componenta\WebSocket\Application\WebSocketApplicationInterface;
 use Componenta\WebSocket\Application\WebSocketApplicationInvokerInterface;
 use Componenta\WebSocket\Config\WebSocketOptionsInterface;
@@ -33,6 +34,7 @@ final class Server implements WebSocketServerInterface
 {
     private bool $running = false;
     private bool $executing = false;
+    private readonly WebSocketApplicationInvokerInterface $applications;
 
     public function __construct(
         private readonly WebSocketOptionsInterface $options,
@@ -41,10 +43,13 @@ final class Server implements WebSocketServerInterface
         private readonly HandshakeInterface $handshake,
         private readonly ConnectionFactoryInterface $connections,
         private readonly PendingConnectionFactoryInterface $pendingConnections,
-        private readonly WebSocketApplicationInvokerInterface $applications,
+        WebSocketApplicationInvokerInterface $applications,
         private readonly WebSocketErrorContextFactoryInterface $errors,
         private readonly MonotonicClockInterface $clock,
-    ) {}
+    ) {
+        $this->applications = $applications instanceof SafeWebSocketApplicationInvoker
+            ? $applications->forServer() : $applications;
+    }
 
     public function run(WebSocketApplicationInterface $application): void
     {
@@ -117,7 +122,7 @@ final class Server implements WebSocketServerInterface
                 || $state->pendingCount() + $state->activeCount() >= $this->options->maxConnections
             ) {
                 try {
-                    $this->writeImmediate($socket, $this->httpClose(503, 'Service Unavailable'));
+                    $this->writeImmediate($socket, HandshakeResponse::reject(503, 'Service Unavailable')->response);
                 } catch (\Throwable $error) {
                     $this->fail($state, WebSocketErrorPhase::ACCEPT, null, $error);
                 } finally {
@@ -171,7 +176,7 @@ final class Server implements WebSocketServerInterface
 
             $connection->append($read->bytes);
             if ($connection->tooLarge($this->options->maxPendingHandshakeBytes)) {
-                $response = new HandshakeResponse(false, 431, $this->httpClose(431, 'Request Header Fields Too Large'));
+                $response = HandshakeResponse::reject(431, 'Request Header Fields Too Large');
             } elseif ($connection->ready) {
                 $response = $this->handshake->accept($connection->buffer);
             } else {
@@ -339,42 +344,31 @@ final class Server implements WebSocketServerInterface
         return true;
     }
 
-    /**
-     * Fallback for an invoker that itself throws instead of returning false.
-     * Such an exception is not a client protocol violation, even if its type
-     * is ProtocolException. Begin closing before exposing the error to the app.
-     */
     private function applicationInvocationFailed(ServerRunState $state, ActiveSession $session, \Throwable $error): false
     {
-        if (!$state->hasActive($session)) {
-            return false;
+        if ($state->hasActive($session)) {
+            $this->inputFailure($state, $session, $error, WebSocketErrorPhase::APPLICATION);
         }
-        $connection = $session->connection;
-        $closeFailure = null;
-        try {
-            $connection->close(CloseCode::INTERNAL_ERROR, 'Internal server error');
-        } catch (\Throwable $failure) {
-            $closeFailure = $failure;
-        }
-
-        $this->fail($state, WebSocketErrorPhase::APPLICATION, $connection, $error);
-        if ($closeFailure !== null) {
-            $this->fail($state, WebSocketErrorPhase::WRITE, $connection, $closeFailure);
-        }
-
         return false;
     }
 
-    private function inputFailure(ServerRunState $state, ActiveSession $session, \Throwable $error): void
-    {
+    private function inputFailure(
+        ServerRunState $state,
+        ActiveSession $session,
+        \Throwable $error,
+        WebSocketErrorPhase $phase = WebSocketErrorPhase::READ,
+    ): void {
         $connection = $session->connection;
         // A write notifier can retire the session synchronously inside close().
         // Record the cause first so that path reports both errors in order.
-        $session->recordFailure(WebSocketErrorPhase::READ, $error);
-        $protocol = $error instanceof ProtocolException;
-        $failure = $protocol
-            ? 'Unable to queue protocol error close frame.'
-            : 'Unable to queue internal error close frame.';
+        $session->recordFailure($phase, $error);
+        // A ProtocolException thrown by application code is not a client violation.
+        $protocol = $phase === WebSocketErrorPhase::READ && $error instanceof ProtocolException;
+        $failure = match (true) {
+            $protocol => 'Unable to queue protocol error close frame.',
+            $phase === WebSocketErrorPhase::APPLICATION => 'Unable to queue application error close frame.',
+            default => 'Unable to queue internal error close frame.',
+        };
         try {
             $result = $protocol
                 ? $connection->failProtocol($error->closeCode, 'WebSocket protocol error')
@@ -587,6 +581,11 @@ final class Server implements WebSocketServerInterface
             $session->recordFailure($phase, $failure);
         }
         $session->retire($close);
+        $state->notify(fn () => $this->notifyDisconnect($state, $session, $close));
+    }
+
+    private function notifyDisconnect(ServerRunState $state, ActiveSession $session, CloseInfo $close): void
+    {
         $this->reportFailures($state, $session);
 
         if ($session->announced) {
@@ -600,6 +599,7 @@ final class Server implements WebSocketServerInterface
 
     private function shutdown(ServerRunState $state, SocketListenerInterface $listener, bool $loopCompleted): void
     {
+        $state->beginShutdown();
         $this->cancelWatchers($state, $state->watchers);
         // Release the listening endpoint before draining clients. Otherwise
         // the kernel can still accept TCP handshakes into the unused backlog.
@@ -608,38 +608,45 @@ final class Server implements WebSocketServerInterface
             $this->discardPending($state, $session);
         }
         foreach ($state->active() as $session) {
-            $this->cancelWatchers($state, $session->watchers, $session->connection);
+            $session->cancelWatchers();
         }
 
+        $coordinator = new ShutdownCoordinator($this->clock);
+        $drainLoop = null;
         try {
             $timeout = $this->options->shutdownDrainTimeoutMs;
-            $drainLoop = null;
             if ($this->loop instanceof CooperativeEventLoopInterface) {
                 if (!$loopCompleted) {
                     $timeout = 0;
-                } elseif ($timeout > 0 && $state->activeCount() > 0) {
+                } elseif ($state->activeCount() > 0) {
                     $drainLoop = $this->loop->createScope();
                 }
             }
-            (new ShutdownCoordinator($this->clock))->drain(
+            $coordinator->drain(
                 $state, $timeout,
                 fn (ActiveSession $session, CloseInfo $close, ?\Throwable $error = null)
                     => $this->closeConnection($state, $session, $close, $error, WebSocketErrorPhase::SHUTDOWN),
                 $drainLoop,
             );
         } catch (\Throwable $error) {
+            $drainLoop = null;
             $this->cleanupFailure($state, null, $error);
         } finally {
             foreach ($state->active() as $session) {
                 $this->closeConnection($state, $session, $session->shutdownCloseInfo());
             }
+            try {
+                $coordinator->notify($state->takeShutdownNotifications(), $drainLoop);
+            } catch (\Throwable $error) {
+                $this->cleanupFailure($state, null, $error);
+            }
         }
     }
 
-    private function cancelWatchers(ServerRunState $state, SessionWatchers $watchers, ?ConnectionInterface $connection = null): void
+    private function cancelWatchers(ServerRunState $state, SessionWatchers $watchers): void
     {
         foreach ($watchers->cancelAll() as $error) {
-            $this->cleanupFailure($state, $connection, $error);
+            $this->cleanupFailure($state, null, $error);
         }
     }
 
@@ -665,7 +672,7 @@ final class Server implements WebSocketServerInterface
 
     private function cleanupFailure(ServerRunState $state, ?ConnectionInterface $connection, \Throwable $error): void
     {
-        $this->fail($state, WebSocketErrorPhase::SHUTDOWN, $connection, $error);
+        $state->notify(fn () => $this->fail($state, WebSocketErrorPhase::SHUTDOWN, $connection, $error));
     }
 
     private function writeImmediate(SocketInterface $socket, string $data): void
@@ -677,14 +684,5 @@ final class Server implements WebSocketServerInterface
             }
             $data = substr($data, $written->writtenBytes);
         }
-    }
-
-    private function httpClose(int $status, string $reason): string
-    {
-        $body = $reason . "\n";
-        return sprintf(
-            "HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Length: %d\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s",
-            $status, $reason, strlen($body), $body,
-        );
     }
 }

@@ -153,6 +153,37 @@ it('leaves the host running and keeps stopped Revolt work dormant until restart'
     expect($trace)->toBe(['server returned', 'host timer', 'owned defer', 'owned timer']);
 });
 
+it('lets deferred work resume a suspended Revolt callback in FIFO order', function (bool $nested): void {
+    $loop = new RevoltEventLoop(new MonotonicClock());
+    $trace = [];
+    $waiting = null;
+    $resume = static function () use (&$waiting, &$trace): void {
+        $trace[] = 'resume';
+        $waiting->resume();
+    };
+    $loop->defer(static function () use ($loop, $nested, $resume, &$trace, &$waiting): void {
+        $waiting = EventLoop::getSuspension();
+        $trace[] = 'start';
+        if ($nested) {
+            $loop->defer($resume);
+        }
+        $waiting->suspend();
+        $trace[] = 'done';
+    });
+    $loop->defer(static function () use (&$trace): void { $trace[] = 'next'; });
+    if (!$nested) {
+        $loop->defer($resume);
+    }
+
+    $deadline = EventLoop::delay(0.5, $loop->stop(...));
+    try {
+        $loop->run();
+        expect($trace)->toBe(['start', 'next', 'resume', 'done']);
+    } finally {
+        EventLoop::cancel($deadline);
+    }
+})->with(['already queued' => false, 'nested' => true]);
+
 it('omits later ready socket callbacks after stop', function (Closure $create) {
     $loop = $create();
     [$first, $peerA] = LoopbackSocketPair::open();

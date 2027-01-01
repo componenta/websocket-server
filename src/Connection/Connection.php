@@ -22,6 +22,9 @@ use Componenta\WebSocket\Socket\SocketWriteStatus;
 
 final class Connection implements TransportConnectionInterface
 {
+    /** @var \WeakMap<MessageAssemblerInterface, \WeakReference<self>> */
+    private static \WeakMap $assemblerOwners;
+
     private string $buffer = '';
     private int $incomingReservedBytes = 0;
     private readonly OutgoingBuffer $outgoingBuffer;
@@ -95,6 +98,12 @@ final class Connection implements TransportConnectionInterface
             throw new \InvalidArgumentException('Connection requires a fresh message assembler.');
         }
 
+        // A custom factory could return the same empty assembler to two live sockets.
+        self::$assemblerOwners ??= new \WeakMap();
+        if ((self::$assemblerOwners[$assembler] ?? null)?->get() !== null) {
+            throw new \InvalidArgumentException('Message assembler already belongs to a connection.');
+        }
+        self::$assemblerOwners[$assembler] = \WeakReference::create($this);
         $this->outgoingBuffer = new OutgoingBuffer();
     }
 
@@ -259,6 +268,9 @@ final class Connection implements TransportConnectionInterface
 
     public function failProtocol(int $code, string $reason): SendResult
     {
+        if ($this->closed) {
+            return SendResult::rejected('Connection is closed.', $this->queuedBytes);
+        }
         $this->protocolFailed = true;
         $this->resetIncoming();
 
@@ -285,11 +297,12 @@ final class Connection implements TransportConnectionInterface
             $this->outgoingBuffer->clear();
         }
         $this->resetIncoming();
+        unset(self::$assemblerOwners[$this->assembler]);
     }
 
     private function syncIncomingReservation(): void
     {
-        if ($this->incomingBudget === null) {
+        if ($this->incomingBudget === null || $this->closed) {
             return;
         }
 

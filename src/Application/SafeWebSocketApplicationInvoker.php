@@ -17,7 +17,14 @@ final readonly class SafeWebSocketApplicationInvoker implements WebSocketApplica
 {
     public function __construct(
         private WebSocketErrorContextFactoryInterface $errors,
+        private bool $transportHandlesFailures = false,
     ) {}
+
+    /** @internal The transport owns the write queue and reports failures after attempting Close. */
+    public function forServer(): self
+    {
+        return new self($this->errors, transportHandlesFailures: true);
+    }
 
     public function connected(WebSocketApplicationInterface $application, ConnectionInterface $connection): bool
     {
@@ -47,6 +54,9 @@ final readonly class SafeWebSocketApplicationInvoker implements WebSocketApplica
         ConnectionInterface $connection,
         \Throwable $error,
     ): false {
+        if ($this->transportHandlesFailures) {
+            throw $error;
+        }
         if ($connection->state === ConnectionState::CLOSED) {
             return false;
         }

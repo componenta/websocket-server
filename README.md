@@ -8,7 +8,7 @@ WebSocket server, protocol, socket, and connection primitives for Componenta. Th
 composer require componenta/websocket-server
 ```
 
-The package requires PHP `^8.4`, `componenta/arrayable`, `componenta/config`, `componenta/http`, and PSR-11.
+The package requires PHP `^8.4`, `componenta/arrayable`, `componenta/clock`, `componenta/config`, `componenta/http`, and PSR-11.
 
 ## Application Contract
 
@@ -74,7 +74,7 @@ $app = new RoutedWebSocketApplication(
 );
 ```
 
-`RoutedWebSocketApplication` adds connections to the registry on connect, delegates incoming messages to the router, and removes connections on disconnect. Application exceptions are reported through `SafeWebSocketApplicationInvoker`, which calls `WebSocketApplicationInterface::failed()` instead of letting handler failures escape the server loop.
+`RoutedWebSocketApplication` adds connections to the registry on connect, delegates incoming messages to the router, and removes connections on disconnect. The default invoker and server isolate handler exceptions to the affected session. The server attempts Close 1011 before calling `WebSocketApplicationInterface::failed()`. A standalone `SafeWebSocketApplicationInvoker` still queues the close and reports the error itself.
 
 ## Configuration
 
@@ -136,7 +136,7 @@ The default server uses stream sockets and a select-based event loop. IPv6 bind 
 
 Fatal failures during listener creation, polling or loop callbacks reach the caller of `run()` as the original throwable after cleanup. The application receives a best-effort `failed()` notification with phase `LISTEN`, `SELECT` or `LOOP`. A CLI launcher can let that exception propagate for a nonzero exit status. Normal stops return normally, and failures scoped to a single connection are handled inside the server.
 
-On a terminal socket read or write failure the server removes the session and closes the socket before calling `failed()`. The connection handle rejects new writes. A shutdown I/O failure keeps its transport cause even if the reporter suspends beyond the drain deadline. When the server can queue an error Close, it attempts an immediate write before notifying the application. If scheduling or writing the Close also fails, the application receives the original `READ` error followed by the `WRITE` error.
+On a terminal socket read or write failure the server removes the session and closes the socket before calling `failed()`. The connection handle rejects new writes. A shutdown I/O failure keeps its transport cause even if the reporter suspends beyond the drain deadline. When the server can queue an error Close, it attempts an immediate write before notifying the application. If scheduling or writing the Close also fails, the application receives the original `READ` or `APPLICATION` error before the `WRITE` error. When the error Close does not fit, the server retires the session before reporting the failure.
 
 ## Revolt event loop
 
@@ -156,13 +156,17 @@ return [
 
 For direct server construction, pass `new RevoltEventLoop($clock)` as the loop argument. The adapter uses the host's Revolt driver. It accepts open nonblocking socket streams. `SelectEventLoop` is the default binding. To switch back, remove the alias and restart the worker.
 
-Revolt dispatches overdue timers by deadline, including timers that expired between runs. Select dispatches the ready snapshot in registration order.
+Revolt dispatches overdue timers by deadline, including timers that expired between runs. Select dispatches the ready snapshot in registration order. Revolt starts deferred callbacks in FIFO order. A suspended callback can be resumed by another defer on the same loop.
 
 Suspending `connected()` or `received()` pauses I/O and heartbeat checks for that connection. The time spent handling input is excluded from an outstanding Ping write or Pong wait on Revolt. Idle, close and shutdown deadlines still apply. Set a deadline for application work that can suspend indefinitely. Other connections continue receiving heartbeat checks even if a disconnect handler suspends.
 
-Stopping the server closes the listener and drains active sockets up to the shared deadline using Revolt. If a handler still owns the decoder when draining starts, the server can send Close and finalize the connection by the deadline. The handler may resume after disconnect and observes a closed connection.
+Stopping the server closes the listener and drains active sockets up to the shared deadline using Revolt. If a handler still owns the decoder when draining starts, the server can send Close and finalize the connection by the deadline. The server releases all remaining sockets before dispatching shutdown notifications, including when the drain timeout is zero. On Revolt those notifications start independently. A suspended handler may resume after `run()` returns and observes a closed connection.
 
 With the Revolt stream driver, platform select limits still apply. The test workflows report the driver and compare it with Select and the native uv driver. See [runtime benchmarks](benchmarks/README.md).
+
+## Upgrading from 2.0
+
+Review launchers that assumed every `run()` returned normally. Handle the new `LISTEN` and `LOOP` phases in exhaustive matches on `WebSocketErrorPhase`. Check configured paths and HTTP upgrade headers against the stricter validation rules above. Select remains the default.
 
 ## Migrating custom runtime implementations
 
@@ -175,7 +179,7 @@ Custom runtime adapters need to implement the following contracts:
 | `Componenta\Clock\MonotonicClockInterface` | Supply monotonic nanoseconds through `nowNanoseconds(): int\|float`. WebSocket options and event-loop delays remain in milliseconds. |
 | `TransportConnectionInterface` | Provide the stable restricted `application` handle, `setWriteNotifier()`, `readyToClose`, `failProtocol()`, `awaitingPong` and `pingSent`. Replace `appendBytes()` with `receiveBytes(string $bytes, Closure $onMessage): void`; dispatch messages synchronously in wire order before processing later frames. Notify the runtime when the queue becomes nonempty or closing begins. |
 | `PendingConnectionInterface` | Use `append(string $bytes)` and `expired(float $nowMs, int $timeoutMs)`; the former activity timestamps and redundant remote address are no longer exposed. |
-| `ConnectionFactoryInterface` | Accept optional shared `BufferBudget` instances for outgoing and incoming bytes; enforce reservations until the bytes are sent, consumed or discarded. Message assemblers must be dedicated to a connection and report retained payload bytes via `bufferedBytes`. |
+| `ConnectionFactoryInterface` | Accept optional shared `BufferBudget` instances for outgoing and incoming bytes; enforce reservations until the bytes are sent, consumed or discarded. Message assemblers must be dedicated to a connection and report retained payload bytes via `bufferedBytes`. `Connection` rejects an assembler already owned by another live connection, even if it is empty. |
 | `WebSocketApplicationInvokerInterface` | Return a boolean from `connected()` and `received()` to indicate callback completion; false indicates callback failure, with best-effort reporting. |
 | `SocketSelectorInterface` | Implement `assertSelectable()` to reject unusable targets before registering watchers. |
 | `WebSocketOptionsInterface` | Provide `closeHandshakeTimeoutMs`, `maxTotalOutgoingBufferSize` and `maxTotalIncomingBufferSize`. |

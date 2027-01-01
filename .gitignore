@@ -7,3 +7,4 @@ vendor/
 integration/composer.lock
 /.phpbench/
 /phpbench.json
+/tools/phpbench/composer.lock
