@@ -16,6 +16,7 @@ use Componenta\WebSocket\Connection\ConnectionState;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
 use Componenta\WebSocket\Connection\PendingConnectionFactoryInterface;
 use Componenta\WebSocket\Loop\RevoltEventLoop;
+use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Protocol\CloseInitiator;
 use Componenta\WebSocket\Protocol\Frame;
@@ -102,8 +103,13 @@ final class RevoltTestPeer
     public function awaitFrame(): Frame
     {
         return awaitRevoltTestResult(function (): ?Frame {
-            $this->buffer .= $this->socket->read(8192)->bytes;
-            return $this->codec->decode($this->buffer, expectMasked: false);
+            $read = $this->socket->read(8192);
+            $this->buffer .= $read->bytes;
+            $frame = $this->codec->decode($this->buffer, expectMasked: false);
+            if ($frame === null && in_array($read->status, [SocketReadStatus::CLOSED, SocketReadStatus::ERROR], true)) {
+                throw new RuntimeException('Peer closed before the expected frame arrived.');
+            }
+            return $frame;
         });
     }
 
@@ -487,6 +493,39 @@ it('preserves a shutdown read failure when its reporter outlives the drain deadl
     expect($app->closed['/ws?drain'])->toHaveCount(1)
         ->and($app->closed['/ws?drain'][0]->reason)->toBe('Shutdown read failed.');
 });
+
+it('sends an error Close on a writable stream while the read reporter is suspended', function (int $code): void {
+    [$server, $address] = revoltTestServer(new WebSocketOptions(
+        maxOutgoingBufferSize: 32, heartbeatIntervalMs: 0, closeHandshakeTimeoutMs: 150, shutdownDrainTimeoutMs: 0,
+    ));
+    $waiting = null;
+    $app = new RevoltTestApplication(
+        onFailure: static function () use (&$waiting): void { suspendRevoltHandler($waiting); },
+    );
+    EventLoop::defer(static fn () => $server->run($app));
+    $peer = null;
+    try {
+        $peer = new RevoltTestPeer($address, 'bad');
+        $peer->awaitUpgrade();
+        if ($code === CloseCode::INVALID_PAYLOAD_DATA) {
+            $peer->send(Opcode::TEXT, "\x80");
+        } else {
+            $peer->send(Opcode::PING, str_repeat('p', 32));
+        }
+        awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
+        $close = $peer->awaitFrame();
+        expect($close->opcode)->toBe(Opcode::CLOSE)
+            ->and(unpack('n', $close->payload)[1])->toBe($code)
+            ->and($app->errors[0]->phase)->toBe(WebSocketErrorPhase::READ);
+    } finally {
+        $waiting?->resume();
+        $server->stop();
+        $peer?->close();
+        EventLoop::run();
+    }
+    expect($app->errors)->toHaveCount(1)
+        ->and($app->closed['/ws?bad'])->toHaveCount(1);
+})->with(['invalid text' => CloseCode::INVALID_PAYLOAD_DATA, 'Pong overflow' => CloseCode::INTERNAL_ERROR]);
 
 it('isolates a failed control write before suspending its error reporter', function (bool $ping): void {
     $failure = new RuntimeException('Control frame encoder failed.');

@@ -1,8 +1,24 @@
 [
   {
+    "id": "text-final-room",
+    "file": "Protocol/MessageAssembler.php",
+    "original": "if ($remaining === null || $remaining >= $width - strlen($tail[0])) {",
+    "replacement": "if (true) {",
+    "test": "TextMessageTest.php",
+    "filter": "rejects a character that cannot fit"
+  },
+  {
+    "id": "close-before-reporter",
+    "file": "Transport/Server.php",
+    "original": "$this->flushOrWatch($state, $session);\n        $this->reportFailures($state, $session);",
+    "replacement": "$this->reportFailures($state, $session);\n        $this->flushOrWatch($state, $session);",
+    "test": "RevoltServerTest.php",
+    "filter": "sends an error Close on a writable stream"
+  },
+  {
     "id": "text-frame-prefix",
     "file": "Protocol/FrameCodec.php",
-    "original": "if ($available > 0 && $assembler !== null) {",
+    "original": "if ($assembler !== null) {",
     "replacement": "if (false) {",
     "test": "TextMessageTest.php",
     "filter": "rejects invalid text on the first impossible byte"
@@ -18,7 +34,7 @@
   {
     "id": "retire-read-error",
     "file": "Transport/Server.php",
-    "original": "$this->closeConnection($state, $session, CloseInfo::transport($reason),\n                readFailure: new \\RuntimeException($reason));",
+    "original": "$this->closeConnection($state, $session, CloseInfo::transport($reason),\n                new \\RuntimeException($reason), WebSocketErrorPhase::READ);",
     "replacement": "$this->fail($state, WebSocketErrorPhase::READ, $connection, new \\RuntimeException($reason));\n            $this->closeConnection($state, $session, CloseInfo::transport($reason));",
     "test": "RevoltServerTest.php",
     "filter": "retires a failed socket read"

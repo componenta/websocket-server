@@ -44,7 +44,7 @@ describe('WebSocket server', function () {
         $listener = new ServerBackpressureListener('listener', $socket);
         $server = serverTestRuntime($options, $listener, $clock,
             new SelectEventLoop(new ServerBackpressureSelector(), $clock, $options->selectTimeoutUsec));
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -75,7 +75,7 @@ describe('WebSocket server', function () {
         $rejected = new ServerScriptedSocket('rejected', '127.0.0.1:12346');
         $listener = new ServerQueueListener('listener', $accepted, $rejected);
         $server = serverTestRuntime($options, $listener, $clock);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -109,7 +109,7 @@ describe('WebSocket server', function () {
         );
         $listener = new ServerQueueListener('listener', $accepted, $rejected);
         $server = serverTestRuntime($options, $listener, $clock);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -137,7 +137,7 @@ describe('WebSocket server', function () {
         );
         $listener = new ServerQueueListener('listener', $rejected, $accepted);
         $server = serverTestRuntime($options, $listener, $clock);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -162,7 +162,7 @@ describe('WebSocket server', function () {
         );
         $listener = new ServerQueueListener('listener', $socket);
         $server = serverTestRuntime($options, $listener, $clock);
-        $application = new ServerBackpressureApplication(stopOnFailed: true);
+        $application = new ServerRuntimeApplication(stopOnConnected: true, stopOnFailed: true);
         $application->server = $server;
 
         $server->run($application);
@@ -194,7 +194,7 @@ describe('WebSocket server', function () {
             }
         };
         $server = serverTestRuntime($options, $listener, $clock, new SelectEventLoop($selector, $clock, 0));
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -290,7 +290,7 @@ describe('WebSocket server', function () {
         $listener = new ServerQueueListener('listener', $failure, $socket);
         $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
         $server = serverTestRuntime($options, $listener, $clock, $loop);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
         $loop->delay(250, fn () => $server->stop());
 
@@ -319,7 +319,7 @@ describe('WebSocket server', function () {
         $listener = new ServerQueueListener('listener', $admitted, $refused);
         $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
         $server = serverTestRuntime($options, $listener, $clock, $loop);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
         $loop->delay(250, fn () => $server->stop());
 

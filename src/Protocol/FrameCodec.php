@@ -161,15 +161,15 @@ final class FrameCodec implements FrameCodecInterface
 
         $available = $bufferLength - $offset - $maskLength;
         if ($available < $payloadLength) {
-            if ($available > 0 && $assembler !== null) {
-                $checked = $assembler->textOffset($opcode);
-                if ($checked !== null && $checked < $available) {
+            if ($assembler !== null) {
+                $checked = $assembler->partialTextOffset($opcode, $payloadLength);
+                if ($checked !== null) {
                     $part = substr($buffer, $offset + $maskLength + $checked);
-                    if ($masked) {
+                    if ($masked && $part !== '') {
                         $key = substr($buffer, $offset, 4);
                         $part = $this->mask($part, substr($key . $key, $checked % 4, 4));
                     }
-                    $assembler->checkPartialText($part);
+                    $assembler->checkPartialText($part, $final ? $payloadLength - max(0, $available) : null);
                 }
             }
             return null;

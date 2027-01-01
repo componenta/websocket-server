@@ -52,7 +52,7 @@ describe('WebSocket server', function () {
         $listener = new ServerBackpressureListener('listener', $socket);
         $server = serverTestRuntime($options, $listener, $clock,
             new SelectEventLoop(new ServerBackpressureSelector(), $clock, $options->selectTimeoutUsec));
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -86,7 +86,7 @@ describe('WebSocket server', function () {
         $listener = new ServerBackpressureListener('listener', $socket);
         $server = serverTestRuntime($options, $listener, $clock,
             new SelectEventLoop(new ServerBackpressureSelector(), $clock, 0), codec: $codec);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -178,7 +178,7 @@ describe('WebSocket server', function () {
         $listener = new ServerQueueListener('listener', $socket);
         $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
         $server = serverTestRuntime($options, $listener, $clock, $loop);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
         $loop->delay(250, fn () => $server->stop());
 
@@ -257,7 +257,7 @@ describe('WebSocket server', function () {
         $listener = new ServerQueueListener('listener', $socket);
         $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
         $server = serverTestRuntime($options, $listener, $clock, $loop);
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
         $loop->delay(250, fn () => $server->stop());
 

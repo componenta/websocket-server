@@ -31,7 +31,7 @@ describe('WebSocket server', function () {
         $cause = new RuntimeException('select failed');
         $server = serverTestRuntime($options, $listener, $clock,
             new SelectEventLoop(new ServerFailingSelector($cause), $clock, $options->selectTimeoutUsec));
-        $application = new ServerBackpressureApplication();
+        $application = new ServerRuntimeApplication(stopOnConnected: true);
         $application->server = $server;
 
         $caught = null;

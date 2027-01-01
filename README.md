@@ -113,7 +113,7 @@ The endpoint rejects requests declaring a body or using transfer encoding with H
 
 The incoming frame limit applies to control frames as well. The server uses up to eight bytes for its heartbeat payload. A peer can send an empty Close payload when the configured limit is one byte. The default `FrameCodec` rejects fragmented control frames and control frames over 125 bytes. Both `encodedSize()` and `encode()` throw `InvalidArgumentException` for these frames.
 
-The default server rejects impossible UTF-8 byte sequences in text messages with code 1007, even before a frame or fragmented message is complete. A character can span multiple reads or frames, including a Ping between fragments. Standalone frame decoding still waits for the full frame. Custom codecs and assemblers keep their existing interfaces and control when they validate text.
+The default server rejects impossible UTF-8 byte sequences in text messages with code 1007, even before a frame or fragmented message is complete. A character can span multiple reads or frames, including a Ping between fragments. If a frame's declared length would exceed the message limit, code 1009 takes precedence over text validation. Standalone frame decoding still waits for the full frame. Custom codecs and assemblers keep their existing interfaces and control when they validate text.
 
 ## Registered Services
 
@@ -136,7 +136,7 @@ The default server uses stream sockets and a select-based event loop. IPv6 bind 
 
 Fatal failures during listener creation, polling or loop callbacks reach the caller of `run()` as the original throwable after cleanup. The application receives a best-effort `failed()` notification with phase `LISTEN`, `SELECT` or `LOOP`. A CLI launcher can let that exception propagate for a nonzero exit status. Normal stops return normally, and failures scoped to a single connection are handled inside the server.
 
-On a terminal socket read or write failure the server removes the session and closes the socket before calling `failed()`. The connection handle rejects new writes. A shutdown I/O failure keeps its transport cause even if the reporter suspends beyond the drain deadline. A failed operation that still allows a closing handshake, such as a Pong that cannot fit in the queue, starts closing before notifying the application. The original close code is preserved.
+On a terminal socket read or write failure the server removes the session and closes the socket before calling `failed()`. The connection handle rejects new writes. A shutdown I/O failure keeps its transport cause even if the reporter suspends beyond the drain deadline. When the server can queue an error Close, it attempts an immediate write before notifying the application. If scheduling or writing the Close also fails, the application receives the original `READ` error followed by the `WRITE` error.
 
 ## Revolt event loop
 

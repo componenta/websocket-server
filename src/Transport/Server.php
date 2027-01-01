@@ -283,14 +283,14 @@ final class Server implements WebSocketServerInterface
             $read = $connection->socket->read(8192);
         } catch (\Throwable $error) {
             $this->closeConnection($state, $session, CloseInfo::transport('Unable to read from socket.'),
-                readFailure: $error);
+                $error, WebSocketErrorPhase::READ);
             return;
         }
 
         if ($read->status === SocketReadStatus::ERROR) {
             $reason = $read->reason ?? 'Unable to read from socket.';
             $this->closeConnection($state, $session, CloseInfo::transport($reason),
-                readFailure: new \RuntimeException($reason));
+                new \RuntimeException($reason), WebSocketErrorPhase::READ);
             return;
         }
         if ($read->status === SocketReadStatus::CLOSED) {
@@ -368,26 +368,31 @@ final class Server implements WebSocketServerInterface
     private function inputFailure(ServerRunState $state, ActiveSession $session, \Throwable $error): void
     {
         $connection = $session->connection;
-        $failure = $error instanceof ProtocolException
+        // A write notifier can retire the session synchronously inside close().
+        // Record the cause first so that path reports both errors in order.
+        $session->recordFailure(WebSocketErrorPhase::READ, $error);
+        $protocol = $error instanceof ProtocolException;
+        $failure = $protocol
             ? 'Unable to queue protocol error close frame.'
             : 'Unable to queue internal error close frame.';
         try {
-            $result = $error instanceof ProtocolException
+            $result = $protocol
                 ? $connection->failProtocol($error->closeCode, 'WebSocket protocol error')
                 : $connection->close(CloseCode::INTERNAL_ERROR, 'Internal server error');
         } catch (\Throwable $writeFailure) {
-            $this->closeConnection($state, $session, CloseInfo::transport($failure),
-                writeFailure: $writeFailure, readFailure: $error);
+            $this->closeConnection($state, $session, CloseInfo::transport($failure), $writeFailure);
             return;
         }
 
-        if (!$result->accepted && ($error instanceof ProtocolException || !$connection->closing)) {
-            $this->closeConnection($state, $session, CloseInfo::transport($failure), readFailure: $error);
+        if (!$result->accepted && ($protocol || !$connection->closing)) {
+            $this->closeConnection($state, $session, CloseInfo::transport($failure));
             return;
         }
 
-        $this->fail($state, WebSocketErrorPhase::READ, $connection, $error);
+        // Revolt pauses both watchers while failed() is suspended. Give the
+        // error Close its immediate write first, even on a busy stream.
         $this->flushOrWatch($state, $session);
+        $this->reportFailures($state, $session);
     }
 
     private function requestClose(ServerRunState $state, ActiveSession $session, int $code, string $reason, string $failure): void
@@ -561,50 +566,34 @@ final class Server implements WebSocketServerInterface
         $this->closeSocket($state, $session->connection->socket);
     }
 
+    private function reportFailures(ServerRunState $state, ActiveSession $session): void
+    {
+        foreach ($session->takeFailures() as [$phase, $error]) {
+            $this->fail($state, $phase, $session->application, $error);
+        }
+    }
+
     private function closeConnection(
         ServerRunState $state,
         ActiveSession $session,
         CloseInfo $close,
-        ?\Throwable $writeFailure = null,
-        ?\Throwable $readFailure = null,
-        ?\Throwable $shutdownFailure = null,
+        ?\Throwable $failure = null,
+        WebSocketErrorPhase $phase = WebSocketErrorPhase::WRITE,
     ): void {
         if (!$state->removeActive($session)) {
             return;
         }
-        $connection = $session->connection;
-        $this->cancelWatchers($state, $session->watchers, $connection);
-
-        try {
-            $connection->setWriteNotifier(null);
-        } catch (\Throwable $error) {
-            $this->cleanupFailure($state, $connection, $error);
+        if ($failure !== null) {
+            $session->recordFailure($phase, $failure);
         }
-        try {
-            $connection->markClosed($close);
-        } catch (\Throwable $error) {
-            $this->cleanupFailure($state, $connection, $error);
-        }
-
-        $this->closeSocket($state, $connection->socket, $connection);
-
-        // A reporter may suspend. Release the socket, capacity and buffer
-        // reservations before exposing a terminal I/O error to the application.
-        if ($readFailure !== null) {
-            $this->fail($state, WebSocketErrorPhase::READ, $connection, $readFailure);
-        }
-        if ($writeFailure !== null) {
-            $this->fail($state, WebSocketErrorPhase::WRITE, $connection, $writeFailure);
-        }
-        if ($shutdownFailure !== null) {
-            $this->cleanupFailure($state, $connection, $shutdownFailure);
-        }
+        $session->retire($close);
+        $this->reportFailures($state, $session);
 
         if ($session->announced) {
             try {
-                $this->applications->disconnected($state->application, $session->application, $connection->closeInfo ?? $close);
+                $this->applications->disconnected($state->application, $session->application, $session->connection->closeInfo ?? $close);
             } catch (\Throwable $error) {
-                $this->cleanupFailure($state, $connection, $error);
+                $this->cleanupFailure($state, $session->application, $error);
             }
         }
     }
@@ -635,7 +624,7 @@ final class Server implements WebSocketServerInterface
             (new ShutdownCoordinator($this->clock))->drain(
                 $state, $timeout,
                 fn (ActiveSession $session, CloseInfo $close, ?\Throwable $error = null)
-                    => $this->closeConnection($state, $session, $close, shutdownFailure: $error),
+                    => $this->closeConnection($state, $session, $close, $error, WebSocketErrorPhase::SHUTDOWN),
                 $drainLoop,
             );
         } catch (\Throwable $error) {
@@ -654,12 +643,12 @@ final class Server implements WebSocketServerInterface
         }
     }
 
-    private function closeSocket(ServerRunState $state, SocketInterface|SocketListenerInterface $socket, ?ConnectionInterface $connection = null): void
+    private function closeSocket(ServerRunState $state, SocketInterface|SocketListenerInterface $socket): void
     {
         try {
             $socket->close();
         } catch (\Throwable $error) {
-            $this->cleanupFailure($state, $connection, $error);
+            $this->cleanupFailure($state, null, $error);
         }
     }
 

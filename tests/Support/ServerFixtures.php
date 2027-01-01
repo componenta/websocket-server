@@ -375,53 +375,6 @@ final class ServerBackpressureSelector implements SocketSelectorInterface
     }
 }
 
-final class ServerBackpressureApplication implements WebSocketApplicationInterface
-{
-    public ?WebSocketServerInterface $server = null;
-    public int $connected = 0;
-    public int $disconnected = 0;
-    public ?CloseInfo $lastClose = null;
-
-    /** @var list<WebSocketErrorContextInterface> */
-    public array $errors = [];
-
-    public function __construct(
-        private readonly bool $stopOnConnected = true,
-        private readonly bool $stopOnDisconnected = false,
-        private readonly bool $stopOnFailed = false,
-    ) {}
-
-    public function connected(ConnectionInterface $connection): void
-    {
-        $this->connected++;
-
-        if ($this->stopOnConnected) {
-            $this->server?->stop();
-        }
-    }
-
-    public function received(ConnectionInterface $connection, Message $message): void {}
-
-    public function disconnected(ConnectionInterface $connection, CloseInfo $close): void
-    {
-        $this->disconnected++;
-        $this->lastClose = $close;
-
-        if ($this->stopOnDisconnected) {
-            $this->server?->stop();
-        }
-    }
-
-    public function failed(WebSocketErrorContextInterface $context): void
-    {
-        $this->errors[] = $context;
-
-        if ($this->stopOnFailed) {
-            $this->server?->stop();
-        }
-    }
-}
-
 final class ServerRuntimeApplication implements WebSocketApplicationInterface
 {
     public ?WebSocketServerInterface $server = null;
@@ -435,6 +388,7 @@ final class ServerRuntimeApplication implements WebSocketApplicationInterface
 
     public function __construct(
         private readonly ?string $sendOnConnected = null,
+        private readonly bool $stopOnConnected = false,
         private readonly bool $stopOnReceived = false,
         private readonly bool $stopOnDisconnected = false,
         private readonly bool $stopOnFailed = false,
@@ -446,6 +400,9 @@ final class ServerRuntimeApplication implements WebSocketApplicationInterface
 
         if ($this->sendOnConnected !== null) {
             $connection->sendText($this->sendOnConnected);
+        }
+        if ($this->stopOnConnected) {
+            $this->server?->stop();
         }
     }
 

@@ -11,8 +11,11 @@ use Componenta\WebSocket\Application\WebSocketApplicationInvokerInterface;
 use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Connection\ConnectionFactory;
 use Componenta\WebSocket\Connection\ConnectionInterface;
+use Componenta\WebSocket\Connection\ConnectionState;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
 use Componenta\WebSocket\Exception\ProtocolException;
+use Componenta\WebSocket\Loop\EventLoopInterface;
+use Componenta\WebSocket\Loop\LoopWatcher;
 use Componenta\WebSocket\Loop\SelectEventLoop;
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
@@ -138,7 +141,7 @@ describe('WebSocket server', function () {
         $listener = new ServerBackpressureListener('listener', $socket);
         $server = serverTestRuntime($options, $listener, $clock,
             new SelectEventLoop(new ServerBackpressureSelector(), $clock, $options->selectTimeoutUsec));
-        $application = new ServerBackpressureApplication(stopOnConnected: false, stopOnDisconnected: true);
+        $application = new ServerRuntimeApplication(stopOnDisconnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -173,7 +176,7 @@ describe('WebSocket server', function () {
         $listener = new ServerBackpressureListener('listener', $socket);
         $server = serverTestRuntime($options, $listener, $clock,
             new SelectEventLoop(new ServerBackpressureSelector(), $clock, $options->selectTimeoutUsec));
-        $application = new ServerBackpressureApplication(stopOnConnected: false, stopOnDisconnected: true);
+        $application = new ServerRuntimeApplication(stopOnDisconnected: true);
         $application->server = $server;
 
         $server->run($application);
@@ -325,6 +328,82 @@ describe('WebSocket server', function () {
         'coalesced' => [true],
         'separate reads' => [false],
     ]);
+
+    it('finishes socket cleanup before reporting a failed reader cancellation', function () {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0);
+        $socket = new ServerScriptedSocket('client', 'local', [
+            new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
+            new SocketReadResult(SocketReadStatus::ERROR, reason: 'Read failed.'),
+        ]);
+        $delegate = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $loop = $this->createStub(EventLoopInterface::class);
+        foreach (['run', 'stop', 'delay'] as $name) {
+            $loop->method($name)->willReturnCallback($delegate->$name(...));
+        }
+        $loop->method('onReadable')->willReturnCallback(static function ($target, callable $callback) use ($delegate, $socket) {
+            $watcher = $delegate->onReadable($target, $callback);
+            if ($target !== $socket || $socket->written === '') {
+                return $watcher;
+            }
+            return new LoopWatcher($watcher->id, $callback, static function () use ($watcher): void {
+                $watcher->cancel();
+                throw new RuntimeException('Cancel failed.');
+            });
+        });
+        $server = serverTestRuntime($options, new ServerQueueListener('listener', $socket), $clock, $loop);
+        $reports = [];
+        $app = $this->createStub(WebSocketApplicationInterface::class);
+        $app->method('failed')->willReturnCallback(static function (WebSocketErrorContextInterface $error) use ($socket, &$reports): void {
+            $connection = $error->connection;
+            $reports[] = [$error->phase, $socket->closed, $connection->state, $connection->sendText('late')->accepted];
+        });
+        $delegate->delay(100, $server->stop(...));
+
+        $server->run($app);
+
+        expect($reports)->toBe([
+            [WebSocketErrorPhase::READ, true, ConnectionState::CLOSED, false],
+            [WebSocketErrorPhase::SHUTDOWN, true, ConnectionState::CLOSED, false],
+        ]);
+    });
+
+    it('reports the original input error before a synchronous close registration failure', function (bool $protocol, bool $timer) {
+        $clock = new ServerBackpressureClock(stepMs: 1);
+        $options = new WebSocketOptions(maxOutgoingBufferSize: 32, heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0);
+        $input = $protocol ? serverTestClientFrame(Opcode::TEXT, 'bad', masked: false)
+            : serverTestClientFrame(Opcode::PING, str_repeat('p', 32));
+        $socket = new ServerScriptedSocket('client', 'local', [
+            new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
+            new SocketReadResult(SocketReadStatus::DATA, $input),
+        ]);
+        $failure = new RuntimeException('Close registration failed.');
+        $delegate = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
+        $loop = $this->createStub(EventLoopInterface::class);
+        foreach (['run', 'stop', 'onReadable'] as $name) {
+            $loop->method($name)->willReturnCallback($delegate->$name(...));
+        }
+        $loop->method('delay')->willReturnCallback(static function (int $ms, callable $callback) use ($delegate, $options, $failure, $timer) {
+            if ($timer && $ms === $options->closeHandshakeTimeoutMs) {
+                throw $failure;
+            }
+            return $delegate->delay($ms, $callback);
+        });
+        $loop->method('onWritable')->willThrowException($failure);
+        $server = serverTestRuntime($options, new ServerQueueListener('listener', $socket), $clock, $loop);
+        $application = new ServerRuntimeApplication(stopOnDisconnected: true);
+        $application->server = $server;
+        $delegate->delay(100, $server->stop(...));
+
+        $server->run($application);
+
+        expect(array_column($application->errors, 'phase'))->toBe([WebSocketErrorPhase::READ, WebSocketErrorPhase::WRITE])
+            ->and($application->errors[0]->error->getMessage())->toBe($protocol
+                ? 'Client WebSocket frames must be masked.' : 'Unable to queue WebSocket pong frame.')
+            ->and($application->errors[1]->error)->toBe($failure)
+            ->and($application->disconnected)->toBe(1)
+            ->and($socket->closed)->toBeTrue();
+    })->with(['invalid frame' => true, 'Pong overflow' => false])->with(['timer' => true, 'writer' => false]);
 
     it('prevents error callbacks from replacing an input failure with an ordinary close', function (int $code) {
         $clock = new ServerBackpressureClock();
@@ -550,7 +629,7 @@ describe('WebSocket server', function () {
         $listener = new ServerQueueListener('listener', $socket);
         $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
         $server = serverTestRuntime($options, $listener, $clock, $loop);
-        $application = new ServerBackpressureApplication(stopOnConnected: false, stopOnDisconnected: true);
+        $application = new ServerRuntimeApplication(stopOnDisconnected: true);
         $application->server = $server;
         $loop->delay(250, fn () => $server->stop());
 

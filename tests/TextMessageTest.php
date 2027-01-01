@@ -13,10 +13,10 @@ use Componenta\WebSocket\Protocol\Opcode;
 use Componenta\WebSocket\Socket\StreamSocket;
 use Componenta\WebSocket\Tests\Support\ReceivedMessages;
 
-function textTestConnection(FrameCodec $codec): Connection
+function textTestConnection(FrameCodec $codec, int $maxMessageSize = 100_000): Connection
 {
     return new Connection(
-        new StreamSocket(fopen('php://temp', 'r+'), 'local'), $codec, new MessageAssembler(100_000),
+        new StreamSocket(fopen('php://temp', 'r+'), 'local'), $codec, new MessageAssembler($maxMessageSize),
         100_000, 'text', new HandshakeRequest('GET', '/ws', '/ws', []),
     );
 }
@@ -74,6 +74,46 @@ it('rejects invalid text on the first impossible byte of an unfinished masked fr
     '64-bit length' => [65_536, false],
     'continuation of a fragmented text' => [32, true],
 ]);
+
+it('rejects a character that cannot fit in the remaining final frame', function (bool $continuation): void {
+    $codec = new FrameCodec();
+    $connection = textTestConnection($codec);
+    try {
+        if ($continuation) {
+            $first = $codec->encode(new Frame(Opcode::TEXT, "\xf0", false), true, 'test');
+            expect(ReceivedMessages::collect($connection, $first))->toBe([]);
+        }
+        $frame = $continuation ? new Frame(Opcode::CONTINUATION, "\x90\x80") : new Frame(Opcode::TEXT, "\xf0\x90");
+        $wire = $codec->encode($frame, true, 'mask');
+        // The continuation header alone rules out a full character. A fresh
+        // text frame becomes impossible with its first unmasked byte.
+        try {
+            ReceivedMessages::collect($connection, substr($wire, 0, $continuation ? 2 : 7));
+            $this->fail('The final frame has no room to finish this character.');
+        } catch (ProtocolException $error) {
+            expect($error->closeCode)->toBe(CloseCode::INVALID_PAYLOAD_DATA);
+        }
+    } finally {
+        $connection->socket->close();
+    }
+})->with(['first frame' => false, 'continuation header' => true]);
+
+it('keeps the message size error independent of TCP segmentation', function (bool $partial): void {
+    $codec = new FrameCodec();
+    $connection = textTestConnection($codec, maxMessageSize: 4);
+    try {
+        $wire = $codec->encode(new Frame(Opcode::TEXT, 'abc', false), true, 'test')
+            . $codec->encode(new Frame(Opcode::CONTINUATION, "\x80x"), true, 'mask');
+        try {
+            ReceivedMessages::collect($connection, $partial ? substr($wire, 0, -1) : $wire);
+            $this->fail('The declared continuation exceeds the remaining message budget.');
+        } catch (ProtocolException $error) {
+            expect($error->closeCode)->toBe(CloseCode::PAYLOAD_TOO_LARGE);
+        }
+    } finally {
+        $connection->socket->close();
+    }
+})->with(['complete' => false, 'partial' => true]);
 
 it('keeps split characters independent across connections, control frames and mask offsets', function (): void {
     $codec = new FrameCodec();
