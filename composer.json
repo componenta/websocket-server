@@ -34,7 +34,11 @@
     },
     "require-dev": {
         "pestphp/pest": "^4.3 || ^5.5",
-        "phpbench/phpbench": "^1.7"
+        "phpbench/phpbench": "^1.7",
+        "revolt/event-loop": "^1.0"
+    },
+    "suggest": {
+        "revolt/event-loop": "^1.0 enables the optional RevoltEventLoop adapter"
     },
     "scripts": {
         "bench": "phpbench run --report=aggregate"

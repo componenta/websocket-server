@@ -16,7 +16,7 @@ use Componenta\WebSocket\Connection\ConnectionFactory;
 use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
 use Componenta\Clock\MonotonicClock;
-use Componenta\WebSocket\Loop\SelectEventLoop;
+use Componenta\WebSocket\Loop\RevoltEventLoop;
 use Componenta\WebSocket\Protocol\FrameCodec;
 use Componenta\WebSocket\Protocol\Handshake\Handshake;
 use Componenta\WebSocket\Protocol\Message;
@@ -24,8 +24,9 @@ use Componenta\WebSocket\Protocol\MessageAssemblerFactory;
 use Componenta\WebSocket\Socket\SocketListenerFactoryInterface;
 use Componenta\WebSocket\Socket\SocketListenerInterface;
 use Componenta\WebSocket\Socket\StreamSocketListener;
-use Componenta\WebSocket\Socket\StreamSocketSelector;
+use Componenta\WebSocket\Tests\Support\NetworkEventLoop;
 use Componenta\WebSocket\Transport\Server;
+use Revolt\EventLoop;
 
 $loader = require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -70,11 +71,12 @@ $listenerFactory = new class implements SocketListenerFactoryInterface {
 $options = new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 100);
 $clock = new MonotonicClock();
 $errors = new WebSocketErrorContextFactory();
+$loop = NetworkEventLoop::create($clock, $options);
 
 $server = new Server(
     $options,
     $listenerFactory,
-    new SelectEventLoop(new StreamSocketSelector(), $clock, $options->selectTimeoutUsec),
+    $loop,
     new Handshake($options),
     new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
     new PendingConnectionFactory($clock),
@@ -98,6 +100,8 @@ $application = new RoutedWebSocketApplication(
 // exact callback accounting and verifies all sessions leave the registry.
 $statsFile = getenv('WEBSOCKET_STRESS_STATS');
 $instrumented = null;
+$lagTimer = null;
+$maxLagMs = 0.0;
 if ($statsFile !== false && $statsFile !== '') {
     if (!function_exists('pcntl_async_signals') || !function_exists('pcntl_signal')) {
         throw new RuntimeException('The stress fixture requires ext-pcntl.');
@@ -160,17 +164,39 @@ if ($statsFile !== false && $statsFile !== '') {
         }
     };
     $application = $instrumented;
+    $measureLag = function () use ($loop, &$lagTimer, &$measureLag, &$maxLagMs): void {
+        $due = hrtime(true) + 20_000_000;
+        $lagTimer = $loop->delay(20, static function () use ($due, &$measureLag, &$maxLagMs): void {
+            $maxLagMs = max($maxLagMs, (hrtime(true) - $due) / 1_000_000);
+            $measureLag();
+        });
+    };
+    $measureLag();
 }
 
-if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+$signal = null;
+if ($loop instanceof RevoltEventLoop && function_exists('pcntl_signal')) {
+    $signal = EventLoop::onSignal(SIGTERM, static fn () => $server->stop());
+} elseif (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
     pcntl_async_signals(true);
     pcntl_signal(SIGTERM, static fn () => $server->stop());
 }
 
-$server->run($application);
+try {
+    $server->run($application);
+} finally {
+    $lagTimer?->cancel();
+    if ($signal !== null) {
+        EventLoop::cancel($signal);
+    }
+}
 
 if ($instrumented !== null) {
-    if (file_put_contents($statsFile, json_encode($instrumented->stats(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)) === false) {
+    $stats = $instrumented->stats() + [
+        'sampled_max_event_loop_lag_ms' => round($maxLagMs, 3),
+        'remaining_revolt_callbacks' => $loop instanceof RevoltEventLoop ? count(EventLoop::getIdentifiers()) : null,
+    ];
+    if (file_put_contents($statsFile, json_encode($stats, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)) === false) {
         throw new RuntimeException('Unable to write stress statistics.');
     }
 }

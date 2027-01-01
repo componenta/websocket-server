@@ -6,8 +6,12 @@ namespace Componenta\WebSocket\Protocol;
 
 use Componenta\WebSocket\Exception\ProtocolException;
 
-final class MessageAssembler implements MessageAssemblerInterface
+final class MessageAssembler implements MessageAssemblerInterface, FragmentStateInterface
 {
+    public bool $assembling {
+        get => $this->fragmentOpcode !== null;
+    }
+
     private ?Opcode $fragmentOpcode = null;
     private string $fragmentPayload = '';
 

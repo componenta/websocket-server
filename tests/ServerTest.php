@@ -332,11 +332,13 @@ final class ServerQueueSelector implements SocketSelectorInterface
 
 final readonly class ServerFailingSelector implements SocketSelectorInterface
 {
+    public function __construct(private RuntimeException $error) {}
+
     public function assertSelectable(SocketInterface|SocketListenerInterface $target): void {}
 
     public function select(iterable $listeners, iterable $read, iterable $write, int $timeoutUsec): SocketSelection
     {
-        throw new RuntimeException('select failed');
+        throw $this->error;
     }
 }
 
@@ -556,14 +558,15 @@ describe('WebSocket server', function () {
             ->and($socket->closed)->toBeTrue();
     });
 
-    it('reports selector failures and closes the listener', function () {
+    it('reports the original selector failure once and rethrows it after shutdown', function () {
         $clock = new ServerBackpressureClock();
         $options = new WebSocketOptions(path: '/ws', selectTimeoutUsec: 0, shutdownDrainTimeoutMs: 0);
         $listener = new ServerQueueListener('listener');
+        $cause = new RuntimeException('select failed');
         $server = new Server(
             $options,
             new ServerBackpressureListenerFactory($listener),
-            new SelectEventLoop(new ServerFailingSelector(), $clock, $options->selectTimeoutUsec),
+            new SelectEventLoop(new ServerFailingSelector($cause), $clock, $options->selectTimeoutUsec),
             new Handshake($options),
             new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
             new PendingConnectionFactory($clock),
@@ -574,13 +577,60 @@ describe('WebSocket server', function () {
         $application = new ServerBackpressureApplication();
         $application->server = $server;
 
-        $server->run($application);
+        $caught = null;
+        try {
+            $server->run($application);
+        } catch (RuntimeException $error) {
+            $caught = $error;
+        }
 
-        expect($application->errors)->toHaveCount(1)
+        expect($caught)->toBe($cause)
+            ->and($application->errors)->toHaveCount(1)
             ->and($application->errors[0]->phase)->toBe(WebSocketErrorPhase::SELECT)
-            ->and($application->errors[0]->error->getMessage())->toBe('select failed')
+            ->and($application->errors[0]->error)->toBe($cause)
             ->and($listener->closed)->toBeTrue();
     });
+
+    it('propagates fatal startup and deferred failures even if the application reporter throws', function (bool $duringListen) {
+        $clock = new ServerBackpressureClock();
+        $options = new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0);
+        $listener = new ServerQueueListener('listener');
+        $cause = new RuntimeException('worker failed');
+        $factory = $this->createStub(SocketListenerFactoryInterface::class);
+        if ($duringListen) {
+            $factory->method('listen')->willThrowException($cause);
+        } else {
+            $factory->method('listen')->willReturn($listener);
+        }
+        $loop = new SelectEventLoop(new ServerQueueSelector(), $clock);
+        $loop->defer(static fn () => throw $cause);
+        $server = new Server(
+            $options, $factory, $loop, new Handshake($options),
+            new ConnectionFactory(new FrameCodec(), $options, new MessageAssemblerFactory()),
+            new PendingConnectionFactory($clock), serverTestApplicationInvoker(), serverTestErrorFactory(), $clock,
+        );
+        $reports = [];
+        $application = $this->createMock(WebSocketApplicationInterface::class);
+        $application->expects($this->once())->method('failed')->willReturnCallback(
+            static function (WebSocketErrorContextInterface $report) use (&$reports): never {
+                $reports[] = $report;
+                throw new LogicException('reporter failed');
+            },
+        );
+
+        $caught = null;
+        try {
+            $server->run($application);
+        } catch (RuntimeException $error) {
+            $caught = $error;
+        }
+
+        expect($caught)->toBe($cause)
+            ->and($reports)->toHaveCount(1)
+            ->and($reports[0]->error)->toBe($cause)
+            ->and($reports[0]->phase->value)->toBe($duringListen ? 'listen' : 'loop')
+            ->and($listener->closed)->toBe(!$duringListen);
+    })->with(['listener' => true, 'deferred callback' => false]);
 
     it('drains shutdown close frames through partial socket writes', function () {
         $clock = new ServerBackpressureClock();

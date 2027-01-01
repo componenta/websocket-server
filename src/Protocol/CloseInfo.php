@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\WebSocket\Protocol;
 
+/** Describes the initiating close or a transport failure that interrupted it. */
 final readonly class CloseInfo
 {
     public function __construct(

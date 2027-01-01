@@ -8,6 +8,7 @@ use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactoryInterface
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextInterface;
 use Componenta\WebSocket\Application\Error\WebSocketErrorPhase;
 use Componenta\WebSocket\Connection\ConnectionInterface;
+use Componenta\WebSocket\Connection\ConnectionState;
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Protocol\Message;
@@ -46,6 +47,9 @@ final readonly class SafeWebSocketApplicationInvoker implements WebSocketApplica
         ConnectionInterface $connection,
         \Throwable $error,
     ): false {
+        if ($connection->state === ConnectionState::CLOSED) {
+            return false;
+        }
         $closeFailure = null;
         try {
             $connection->close(CloseCode::INTERNAL_ERROR, 'Internal server error');

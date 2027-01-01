@@ -14,7 +14,9 @@ use Componenta\WebSocket\Connection\ConnectionInterface;
 use Componenta\WebSocket\Connection\PendingConnectionFactoryInterface;
 use Componenta\WebSocket\Connection\TransportConnectionInterface;
 use Componenta\WebSocket\Exception\ProtocolException;
+use Componenta\WebSocket\Loop\CooperativeEventLoopInterface;
 use Componenta\WebSocket\Loop\EventLoopInterface;
+use Componenta\WebSocket\Loop\SocketPollingException;
 use Componenta\Clock\MonotonicClockInterface;
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
@@ -57,18 +59,30 @@ final class Server implements WebSocketServerInterface
                 $this->options->maxTotalOutgoingBufferSize,
                 $this->options->maxTotalIncomingBufferSize,
             );
-            $listener = $this->listeners->listen($this->options);
-            $this->running = true;
-
+            $listener = null;
+            $loopCompleted = false;
             try {
+                $listener = $this->listeners->listen($this->options);
+                $this->running = true;
                 $state->watchers->watchRead($this->loop, $listener, fn () => $this->accept($state, $listener));
                 $this->scheduleLifecycle($state);
                 $this->loop->run();
+                $loopCompleted = true;
             } catch (\Throwable $error) {
-                $this->fail($state, WebSocketErrorPhase::SELECT, null, $error);
+                $this->running = false;
+                $phase = match (true) {
+                    $listener === null => WebSocketErrorPhase::LISTEN,
+                    $error instanceof SocketPollingException => WebSocketErrorPhase::SELECT,
+                    default => WebSocketErrorPhase::LOOP,
+                };
+                $cause = $error instanceof SocketPollingException ? $error->cause : $error;
+                $this->fail($state, $phase, null, $cause);
+                throw $cause;
             } finally {
                 $this->running = false;
-                $this->shutdown($state, $listener);
+                if ($listener !== null) {
+                    $this->shutdown($state, $listener, $loopCompleted);
+                }
             }
         } finally {
             $this->executing = false;
@@ -248,7 +262,7 @@ final class Server implements WebSocketServerInterface
         }
         $session->announce();
         try {
-            $completed = $this->applications->connected($state->application, $connection->application);
+            $completed = $session->processInput(fn () => $this->applications->connected($state->application, $session->application));
         } catch (\Throwable $error) {
             $completed = $this->applicationInvocationFailed($state, $session, $error);
         }
@@ -317,7 +331,7 @@ final class Server implements WebSocketServerInterface
         }
 
         try {
-            $completed = $this->applications->received($state->application, $connection->application, $message);
+            $completed = $this->applications->received($state->application, $session->application, $message);
         } catch (\Throwable $error) {
             $completed = $this->applicationInvocationFailed($state, $session, $error);
         }
@@ -342,6 +356,9 @@ final class Server implements WebSocketServerInterface
      */
     private function applicationInvocationFailed(ServerRunState $state, ActiveSession $session, \Throwable $error): false
     {
+        if (!$state->hasActive($session)) {
+            return false;
+        }
         $connection = $session->connection;
         $closeFailure = null;
         try {
@@ -529,7 +546,8 @@ final class Server implements WebSocketServerInterface
             }
 
             try {
-                if (!$connection->ping(random_bytes(8))->accepted) {
+                $pingSize = min(8, max(1, $this->options->maxFramePayloadSize));
+                if (!$connection->ping(random_bytes($pingSize))->accepted) {
                     $this->closeConnection($state, $session, CloseInfo::transport('Unable to queue WebSocket ping frame.'));
                     continue;
                 }
@@ -582,14 +600,14 @@ final class Server implements WebSocketServerInterface
 
         if ($session->announced) {
             try {
-                $this->applications->disconnected($state->application, $connection->application, $connection->closeInfo ?? $close);
+                $this->applications->disconnected($state->application, $session->application, $connection->closeInfo ?? $close);
             } catch (\Throwable $error) {
                 $this->cleanupFailure($state, $connection, $error);
             }
         }
     }
 
-    private function shutdown(ServerRunState $state, SocketListenerInterface $listener): void
+    private function shutdown(ServerRunState $state, SocketListenerInterface $listener, bool $loopCompleted): void
     {
         $this->cancelWatchers($state, $state->watchers);
         // Release the listening endpoint before draining clients. Otherwise
@@ -603,10 +621,20 @@ final class Server implements WebSocketServerInterface
         }
 
         try {
+            $timeout = $this->options->shutdownDrainTimeoutMs;
+            $drainLoop = null;
+            if ($this->loop instanceof CooperativeEventLoopInterface) {
+                if (!$loopCompleted) {
+                    $timeout = 0;
+                } elseif ($timeout > 0 && $state->activeCount() > 0) {
+                    $drainLoop = $this->loop->createScope();
+                }
+            }
             (new ShutdownCoordinator($this->clock))->drain(
-                $state, $this->options->shutdownDrainTimeoutMs,
+                $state, $timeout,
                 fn (ActiveSession $session, CloseInfo $close) => $this->closeConnection($state, $session, $close),
                 fn (ActiveSession $session, \Throwable $error) => $this->cleanupFailure($state, $session->connection, $error),
+                $drainLoop,
             );
         } catch (\Throwable $error) {
             $this->cleanupFailure($state, null, $error);

@@ -243,12 +243,16 @@ final class SelectEventLoop implements EventLoopInterface
 
     private function pollSockets(int $timeoutUsec): void
     {
-        $selection = $this->selector->select(
-            $this->listenerTargets,
-            $this->readTargets,
-            $this->writeTargets,
-            $timeoutUsec,
-        );
+        try {
+            $selection = $this->selector->select(
+                $this->listenerTargets,
+                $this->readTargets,
+                $this->writeTargets,
+                $timeoutUsec,
+            );
+        } catch (\Throwable $cause) {
+            throw new SocketPollingException($cause);
+        }
 
         if ($this->running) {
             $this->dispatchSelection($selection);

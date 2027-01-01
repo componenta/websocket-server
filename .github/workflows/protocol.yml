@@ -26,6 +26,10 @@ jobs:
   autobahn:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [select, revolt]
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
@@ -40,10 +44,14 @@ jobs:
       - run: composer install --no-interaction --prefer-dist
       - name: Run Autobahn core protocol cases
         shell: bash
+        env:
+          WEBSOCKET_TEST_LOOP: ${{ matrix.backend }}
+          REVOLT_DRIVER: 'Revolt\EventLoop\Driver\StreamSelectDriver'
         run: |
           set -euo pipefail
           reports="$RUNNER_TEMP/autobahn-reports"
           mkdir -p "$reports"
+          export WEBSOCKET_LOOP_REPORT="$reports/loop.json"
 
           php tests/Conformance/echo-server.php >"$reports/server.log" 2>&1 &
           server_pid=$!
@@ -76,6 +84,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: autobahn-reports
+          name: autobahn-reports-${{ matrix.backend }}
           path: ${{ runner.temp }}/autobahn-reports
           if-no-files-found: error

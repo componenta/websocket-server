@@ -8,6 +8,7 @@ use Componenta\WebSocket\Exception\ProtocolException;
 use Componenta\WebSocket\Protocol\CloseCode;
 use Componenta\WebSocket\Protocol\CloseInfo;
 use Componenta\WebSocket\Protocol\CloseInitiator;
+use Componenta\WebSocket\Protocol\FragmentStateInterface;
 use Componenta\WebSocket\Protocol\Frame;
 use Componenta\WebSocket\Protocol\FrameCodecInterface;
 use Componenta\WebSocket\Protocol\Handshake\HandshakeRequest;
@@ -23,7 +24,8 @@ final class Connection implements TransportConnectionInterface
     private int $incomingReservedBytes = 0;
     private readonly OutgoingBuffer $outgoingBuffer;
     private ?\Closure $writeNotifier = null;
-    private ?ConnectionInterface $applicationHandle = null;
+    /** @var \WeakReference<ApplicationConnection>|null */
+    private ?\WeakReference $applicationHandle = null;
     private bool $peerCloseReceived = false;
     private bool $protocolFailed = false;
     private bool $receiving = false;
@@ -44,7 +46,14 @@ final class Connection implements TransportConnectionInterface
     }
 
     public ConnectionInterface $application {
-        get => $this->applicationHandle ??= new ApplicationConnection($this);
+        get {
+            $handle = $this->applicationHandle?->get();
+            if ($handle === null) {
+                $handle = new ApplicationConnection($this);
+                $this->applicationHandle = \WeakReference::create($handle);
+            }
+            return $handle;
+        }
     }
     private(set) ConnectionState $state = ConnectionState::OPEN;
     private(set) ?CloseInfo $closeInfo = null;
@@ -78,7 +87,9 @@ final class Connection implements TransportConnectionInterface
         private readonly ?BufferBudget $outgoingBudget = null,
         private readonly ?BufferBudget $incomingBudget = null,
     ) {
-        if ($assembler->bufferedBytes !== 0) {
+        if ($assembler->bufferedBytes !== 0
+            || ($assembler instanceof FragmentStateInterface && $assembler->assembling)
+        ) {
             throw new \InvalidArgumentException('Connection requires a fresh message assembler.');
         }
 

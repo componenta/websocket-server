@@ -89,3 +89,56 @@ jobs:
           name: phpbench-php-${{ matrix.php }}
           path: ${{ runner.temp }}/performance
           if-no-files-found: error
+
+  network-backends:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pcntl, uv
+          coverage: none
+          tools: composer:v2
+      - uses: componenta/skeleton/.github/actions/source-packages@e76ff78d36d8b26984e426933e860b869e47da60
+        with:
+          packages: config
+          package-commit: 418d258f1038bb929bf3643d8fb2a329ab51c0a3
+      - run: composer install --no-interaction --prefer-dist
+      - name: Compare repeated TCP workloads on one runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/network-backends"
+          mkdir -p "$output"
+          {
+            php -v
+            php --ri uv
+            uname -sm
+            echo "Soft file descriptor limit $(ulimit -Sn)"
+            git rev-parse HEAD
+          } >"$output/environment.txt"
+
+          for trial in 1 2; do
+            if [[ "$trial" == 1 ]]; then
+              backends=(select stream uv)
+            else
+              backends=(uv stream select)
+            fi
+            for backend in "${backends[@]}"; do
+              case "$backend" in
+                select) export WEBSOCKET_TEST_LOOP=select REVOLT_DRIVER= ;;
+                stream) export WEBSOCKET_TEST_LOOP=revolt REVOLT_DRIVER='Revolt\EventLoop\Driver\StreamSelectDriver' ;;
+                uv) export WEBSOCKET_TEST_LOOP=revolt REVOLT_DRIVER='Revolt\EventLoop\Driver\UvDriver' ;;
+              esac
+              export WEBSOCKET_LOOP_REPORT="$output/$backend-$trial-loop.json"
+              python3 tests/Stress/run.py --seconds=12 | tee "$output/$backend-$trial-stress.json"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: network-backends
+          path: ${{ runner.temp }}/network-backends
+          if-no-files-found: error

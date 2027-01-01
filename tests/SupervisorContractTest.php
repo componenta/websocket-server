@@ -78,6 +78,17 @@ describe('WebSocket supervisor contracts', function () {
             ]);
     });
 
+    it('captures top-level payload values when creating an inter-worker message', function () {
+        $text = 'queued';
+        $metadata = new stdClass();
+        $payload = ['text' => &$text, 'metadata' => $metadata];
+        $message = new WorkerMessage('message-1', 'deliver', WorkerMessageTarget::worker('a'), $payload, new DateTimeImmutable());
+        $text = 'changed';
+
+        expect($message->payload)->toBe(['text' => 'queued', 'metadata' => $metadata])
+            ->and($message->toArray()['payload'])->toBe($message->payload);
+    });
+
     it('rejects invalid worker runtime metadata', function () {
         expect(fn() => new WorkerAddress('', 9001))->toThrow(InvalidArgumentException::class)
             ->and(fn() => new WorkerCapacity(257, 256))->toThrow(InvalidArgumentException::class)

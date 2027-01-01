@@ -18,6 +18,7 @@ on:
       - 'src/**'
       - 'tests/Stress/**'
       - 'tests/Support/echo-server.php'
+      - 'tests/Support/NetworkEventLoop.php'
       - 'composer.json'
       - '.github/workflows/stress.yml'
   pull_request:
@@ -25,6 +26,7 @@ on:
       - 'src/**'
       - 'tests/Stress/**'
       - 'tests/Support/echo-server.php'
+      - 'tests/Support/NetworkEventLoop.php'
       - 'composer.json'
       - '.github/workflows/stress.yml'
 
@@ -42,13 +44,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.4', '8.5']
+        include:
+          - {php: '8.4', backend: select, extensions: pcntl}
+          - {php: '8.5', backend: select, extensions: pcntl}
+          - php: '8.4'
+            backend: revolt
+            driver: 'Revolt\EventLoop\Driver\StreamSelectDriver'
+            extensions: pcntl
+            suffix: '-stream'
+          - php: '8.4'
+            backend: revolt
+            driver: 'Revolt\EventLoop\Driver\UvDriver'
+            extensions: 'pcntl, uv'
+            suffix: '-uv'
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: pcntl
+          extensions: ${{ matrix.extensions }}
           coverage: none
           tools: composer:v2
       - uses: componenta/skeleton/.github/actions/source-packages@e76ff78d36d8b26984e426933e860b869e47da60
@@ -60,16 +74,24 @@ jobs:
         shell: bash
         env:
           STRESS_SECONDS: ${{ github.event_name == 'workflow_dispatch' && inputs.seconds || '60' }}
+          WEBSOCKET_TEST_LOOP: ${{ matrix.backend }}
+          REVOLT_DRIVER: ${{ matrix.driver }}
         run: |
           set -euo pipefail
           case "$STRESS_SECONDS" in
             60|600|3600|7200) ;;
             *) exit 2 ;;
           esac
+          export WEBSOCKET_LOOP_REPORT="$RUNNER_TEMP/loop.json"
+          if [[ "$WEBSOCKET_TEST_LOOP" == revolt ]]; then
+            vendor/bin/pest --filter 'EventLoopContractTest|RevoltServerTest|ServerE2ETest'
+          fi
           python3 tests/Stress/run.py --seconds="$STRESS_SECONDS" | tee "$RUNNER_TEMP/stress.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stress-php-${{ matrix.php }}
-          path: ${{ runner.temp }}/stress.json
+          name: stress-php-${{ matrix.php }}-${{ matrix.backend }}${{ matrix.suffix }}
+          path: |
+            ${{ runner.temp }}/stress.json
+            ${{ runner.temp }}/loop.json
           if-no-files-found: error
