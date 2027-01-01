@@ -5,15 +5,19 @@ declare(strict_types=1);
 use Componenta\Clock\MonotonicClock;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextFactory;
 use Componenta\WebSocket\Application\Error\WebSocketErrorContextInterface;
+use Componenta\WebSocket\Application\Error\WebSocketErrorPhase;
 use Componenta\WebSocket\Application\SafeWebSocketApplicationInvoker;
 use Componenta\WebSocket\Application\WebSocketApplicationInterface;
 use Componenta\WebSocket\Config\WebSocketOptions;
 use Componenta\WebSocket\Config\WebSocketOptionsInterface;
 use Componenta\WebSocket\Connection\ConnectionFactory;
 use Componenta\WebSocket\Connection\ConnectionInterface;
+use Componenta\WebSocket\Connection\ConnectionState;
 use Componenta\WebSocket\Connection\PendingConnectionFactory;
+use Componenta\WebSocket\Connection\PendingConnectionFactoryInterface;
 use Componenta\WebSocket\Loop\RevoltEventLoop;
 use Componenta\WebSocket\Protocol\CloseInfo;
+use Componenta\WebSocket\Protocol\CloseInitiator;
 use Componenta\WebSocket\Protocol\Frame;
 use Componenta\WebSocket\Protocol\FrameCodec;
 use Componenta\WebSocket\Protocol\FrameCodecInterface;
@@ -23,9 +27,13 @@ use Componenta\WebSocket\Protocol\MessageAssemblerFactory;
 use Componenta\WebSocket\Protocol\Opcode;
 use Componenta\WebSocket\Socket\SocketListenerFactoryInterface;
 use Componenta\WebSocket\Socket\SocketListenerInterface;
+use Componenta\WebSocket\Socket\SocketReadResult;
+use Componenta\WebSocket\Socket\SocketReadStatus;
 use Componenta\WebSocket\Socket\StreamSocket;
+use Componenta\WebSocket\Socket\StreamSocketInterface;
 use Componenta\WebSocket\Socket\StreamSocketListener;
 use Componenta\WebSocket\Transport\Server;
+use PHPUnit\Framework\MockObject\Runtime\PropertyHook;
 use Revolt\EventLoop;
 use Revolt\EventLoop\Suspension;
 
@@ -106,8 +114,11 @@ final class RevoltTestPeer
 }
 
 /** @return array{Server, string} */
-function revoltTestServer(WebSocketOptions $options, FrameCodecInterface $codec = new FrameCodec()): array
-{
+function revoltTestServer(
+    WebSocketOptions $options,
+    FrameCodecInterface $codec = new FrameCodec(),
+    ?PendingConnectionFactoryInterface $pending = null,
+): array {
     $stream = stream_socket_server('tcp://127.0.0.1:0');
     $address = stream_socket_get_name($stream, false);
     $factory = new class(new StreamSocketListener($stream)) implements SocketListenerFactoryInterface {
@@ -123,7 +134,7 @@ function revoltTestServer(WebSocketOptions $options, FrameCodecInterface $codec 
     $server = new Server(
         $options, $factory, new RevoltEventLoop($clock), new Handshake($options),
         new ConnectionFactory($codec, $options, new MessageAssemblerFactory()),
-        new PendingConnectionFactory($clock), new SafeWebSocketApplicationInvoker($errors), $errors, $clock,
+        $pending ?? new PendingConnectionFactory($clock), new SafeWebSocketApplicationInvoker($errors), $errors, $clock,
     );
 
     return [$server, $address];
@@ -316,6 +327,113 @@ it('continues heartbeats when a timed out peer suspends in disconnected', functi
         $second?->close();
         EventLoop::run();
     }
+});
+
+function revoltFailingRead(Closure $createStub, SocketReadResult|Throwable|null &$readFailure): PendingConnectionFactoryInterface
+{
+    $factory = new PendingConnectionFactory(new MonotonicClock());
+    $pending = $createStub(PendingConnectionFactoryInterface::class);
+    $pending->method('create')->willReturnCallback(static function (StreamSocketInterface $socket) use ($createStub, $factory, &$readFailure) {
+        if ($readFailure !== null) {
+            return $factory->create($socket);
+        }
+        $first = $createStub(StreamSocketInterface::class);
+        foreach (['resource', 'remoteAddress', 'id'] as $name) {
+            $first->method(PropertyHook::get($name))->willReturn($socket->$name);
+        }
+        $first->method('write')->willReturnCallback($socket->write(...));
+        $first->method('close')->willReturnCallback($socket->close(...));
+        $first->method('read')->willReturnCallback(static function (int $limit) use ($socket, &$readFailure) {
+            if ($readFailure instanceof Throwable) {
+                throw $readFailure;
+            }
+            return $readFailure ?? $socket->read($limit);
+        });
+        return $factory->create($first);
+    });
+    return $pending;
+}
+
+it('retires a failed socket read before its reporter suspends and admits the next client', function (bool $throws): void {
+    $failure = new RuntimeException('Read failed.');
+    $readFailure = null;
+    [$server, $address] = revoltTestServer(new WebSocketOptions(
+        maxConnections: 1, heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0,
+    ), pending: revoltFailingRead($this->createStub(...), $readFailure));
+    $waiting = null;
+    $app = new RevoltTestApplication(
+        onMessage: static fn (ConnectionInterface $connection, Message $message) => $connection->send($message),
+        onFailure: static function () use (&$waiting): void { suspendRevoltHandler($waiting); },
+    );
+    EventLoop::defer(static fn () => $server->run($app));
+    $first = $second = null;
+    try {
+        $first = new RevoltTestPeer($address, 'first');
+        $first->awaitUpgrade();
+        $readFailure = $throws ? $failure : new SocketReadResult(SocketReadStatus::ERROR, reason: 'Read failed.');
+        $first->send(Opcode::TEXT, 'trigger read');
+        awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
+
+        $second = new RevoltTestPeer($address, 'second');
+        $second->awaitUpgrade();
+        $second->send(Opcode::TEXT, 'still here');
+        expect($second->awaitFrame()->payload)->toBe('still here');
+
+        $error = $app->errors[0];
+        expect($error->phase)->toBe(WebSocketErrorPhase::READ)
+            ->and($error->connection->state)->toBe(ConnectionState::CLOSED)
+            ->and($error->connection->sendText('late')->accepted)->toBeFalse()
+            ->and($error->error->getMessage())->toBe('Read failed.');
+        if ($throws) {
+            expect($error->error)->toBe($failure);
+        }
+    } finally {
+        $waiting?->resume();
+        $server->stop();
+        $first?->close();
+        $second?->close();
+        EventLoop::run();
+    }
+    expect($app->errors)->toHaveCount(1)
+        ->and($app->closed['/ws?first'])->toHaveCount(1);
+})->with(['typed read error' => false, 'thrown read error' => true]);
+
+it('preserves a shutdown read failure when its reporter outlives the drain deadline', function (): void {
+    $readFailure = null;
+    [$server, $address] = revoltTestServer(new WebSocketOptions(
+        heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 175,
+    ), pending: revoltFailingRead($this->createStub(...), $readFailure));
+    $waiting = null;
+    $returned = false;
+    $app = new RevoltTestApplication(
+        onFailure: static function () use (&$waiting): void { suspendRevoltHandler($waiting); },
+    );
+    EventLoop::defer(static function () use ($server, $app, &$returned): void {
+        $server->run($app);
+        $returned = true;
+    });
+    $peer = null;
+    try {
+        $peer = new RevoltTestPeer($address, 'drain');
+        $peer->awaitUpgrade();
+        $server->stop();
+        $close = $peer->awaitFrame();
+        expect($close->opcode)->toBe(Opcode::CLOSE);
+        $readFailure = new SocketReadResult(SocketReadStatus::ERROR, reason: 'Shutdown read failed.');
+        $peer->send(Opcode::CLOSE, $close->payload);
+        awaitRevoltTestResult(static function () use (&$waiting) { return $waiting; });
+        awaitRevoltTestResult(static function () use (&$returned): ?bool { return $returned ?: null; });
+        expect($app->errors)->toHaveCount(1)
+            ->and($app->errors[0]->phase)->toBe(WebSocketErrorPhase::SHUTDOWN)
+            ->and($app->errors[0]->connection->closeInfo->initiator)->toBe(CloseInitiator::TRANSPORT);
+    } finally {
+        $waiting?->resume();
+        $server->stop();
+        $peer?->close();
+        EventLoop::run();
+    }
+    expect($app->closed['/ws?drain'])->toHaveCount(1)
+        ->and($app->closed['/ws?drain'][0]->reason)->toBe('Shutdown read failed.');
 });
 
 it('isolates a failed control write before suspending its error reporter', function (bool $ping): void {

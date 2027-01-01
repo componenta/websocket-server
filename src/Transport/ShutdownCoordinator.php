@@ -15,15 +15,11 @@ final readonly class ShutdownCoordinator
 {
     public function __construct(private MonotonicClockInterface $clock) {}
 
-    /**
-     * @param \Closure(ActiveSession, CloseInfo): void $close
-     * @param \Closure(ActiveSession, \Throwable): void $report
-     */
+    /** @param \Closure(ActiveSession, CloseInfo, ?\Throwable=): void $close */
     public function drain(
         ServerRunState $state,
         int $timeoutMs,
         \Closure $close,
-        \Closure $report,
         ?EventLoopInterface $loop = null,
     ): void {
         $deadline = ($this->clock->nowNanoseconds() / 1_000_000) + $timeoutMs;
@@ -36,15 +32,14 @@ final readonly class ShutdownCoordinator
                     $close($session, CloseInfo::transport('Unable to queue shutdown close frame.'));
                 }
             } catch (\Throwable $error) {
-                $report($session, $error);
-                $close($session, CloseInfo::transport('Unable to begin shutdown close.'));
+                $close($session, CloseInfo::transport('Unable to begin shutdown close.'), $error);
             }
         }
 
         if ($loop !== null) {
-            $this->drainCooperatively($loop, $state, $deadline, $timeoutMs, $close, $report);
+            $this->drainCooperatively($loop, $state, $deadline, $timeoutMs, $close);
         } elseif ($timeoutMs > 0) {
-            $this->drainSynchronously($state, $deadline, $close, $report);
+            $this->drainSynchronously($state, $deadline, $close);
         }
 
         foreach ($state->active() as $session) {
@@ -52,11 +47,8 @@ final readonly class ShutdownCoordinator
         }
     }
 
-    /**
-     * @param \Closure(ActiveSession, CloseInfo): void $close
-     * @param \Closure(ActiveSession, \Throwable): void $report
-     */
-    private function drainSynchronously(ServerRunState $state, float $deadline, \Closure $close, \Closure $report): void
+    /** @param \Closure(ActiveSession, CloseInfo, ?\Throwable=): void $close */
+    private function drainSynchronously(ServerRunState $state, float $deadline, \Closure $close): void
     {
         while ($state->activeCount() > 0 && ($this->clock->nowNanoseconds() / 1_000_000) < $deadline) {
             $progress = false;
@@ -65,7 +57,7 @@ final readonly class ShutdownCoordinator
                     break;
                 }
 
-                $progress = $this->advance($session, true, $close, $report) || $progress;
+                $progress = $this->advance($session, true, $close) || $progress;
             }
 
             if (!$progress) {
@@ -74,25 +66,21 @@ final readonly class ShutdownCoordinator
         }
     }
 
-    /**
-     * @param \Closure(ActiveSession, CloseInfo): void $close
-     * @param \Closure(ActiveSession, \Throwable): void $report
-     */
+    /** @param \Closure(ActiveSession, CloseInfo, ?\Throwable=): void $close */
     private function drainCooperatively(
         EventLoopInterface $loop,
         ServerRunState $state,
         float $deadline,
         int $timeoutMs,
         \Closure $close,
-        \Closure $report,
     ): void {
         $remaining = $deadline - ($this->clock->nowNanoseconds() / 1_000_000);
         if ($state->activeCount() === 0 || $remaining <= 0) {
             return;
         }
 
-        $complete = static function (ActiveSession $session, CloseInfo $info) use ($close, $loop, $state): void {
-            $close($session, $info);
+        $complete = static function (ActiveSession $session, CloseInfo $info, ?\Throwable $error = null) use ($close, $loop, $state): void {
+            $close($session, $info, $error);
             if ($state->activeCount() === 0) {
                 $loop->stop();
             }
@@ -101,9 +89,9 @@ final readonly class ShutdownCoordinator
         try {
             foreach ($state->active() as $session) {
                 $socket = $session->connection->socket;
-                $write = function () use ($state, $session, $complete, $report): void {
+                $write = function () use ($state, $session, $complete): void {
                     if ($state->hasActive($session)) {
-                        $this->advance($session, false, $complete, $report);
+                        $this->advance($session, false, $complete);
                         if (!$session->connection->needsWrite) {
                             $session->watchers->cancelWrite();
                         }
@@ -115,11 +103,11 @@ final readonly class ShutdownCoordinator
                 // A suspended receive owns the decoder. A busy session can
                 // send its Close, then the common deadline releases it.
                 if (!$session->processingInput) {
-                    $session->watchers->watchRead($loop, $socket, function () use ($state, $session, $loop, $socket, $write, $complete, $report): void {
+                    $session->watchers->watchRead($loop, $socket, function () use ($state, $session, $loop, $socket, $write, $complete): void {
                         if (!$state->hasActive($session)) {
                             return;
                         }
-                        $this->advance($session, true, $complete, $report);
+                        $this->advance($session, true, $complete);
                         if ($state->hasActive($session) && $session->connection->needsWrite) {
                             $session->watchers->watchWrite($loop, $socket, $write);
                         }
@@ -132,11 +120,8 @@ final readonly class ShutdownCoordinator
         }
     }
 
-    /**
-     * @param \Closure(ActiveSession, CloseInfo): void $close
-     * @param \Closure(ActiveSession, \Throwable): void $report
-     */
-    private function advance(ActiveSession $session, bool $read, \Closure $close, \Closure $report): bool
+    /** @param \Closure(ActiveSession, CloseInfo, ?\Throwable=): void $close */
+    private function advance(ActiveSession $session, bool $read, \Closure $close): bool
     {
         $connection = $session->connection;
         try {
@@ -153,8 +138,7 @@ final readonly class ShutdownCoordinator
                     $progress = true;
                 } elseif ($input->status === SocketReadStatus::ERROR) {
                     $reason = $input->reason ?? 'Unable to read during WebSocket shutdown.';
-                    $report($session, new \RuntimeException($reason));
-                    $close($session, CloseInfo::transport($reason));
+                    $close($session, CloseInfo::transport($reason), new \RuntimeException($reason));
                     return true;
                 } elseif ($input->status === SocketReadStatus::CLOSED) {
                     $close($session, CloseInfo::transport($input->reason ?? 'Socket closed during shutdown.'));
@@ -169,8 +153,7 @@ final readonly class ShutdownCoordinator
 
             return $progress;
         } catch (\Throwable $error) {
-            $report($session, $error);
-            $close($session, CloseInfo::transport('WebSocket shutdown I/O failed.'));
+            $close($session, CloseInfo::transport('WebSocket shutdown I/O failed.'), $error);
             return true;
         }
     }

@@ -1311,12 +1311,17 @@ describe('WebSocket server', function () {
         'separate reads' => [false],
     ]);
 
-    it('prevents error callbacks from replacing a protocol failure with an ordinary close', function () {
+    it('prevents error callbacks from replacing an input failure with an ordinary close', function (int $code) {
         $clock = new ServerBackpressureClock();
-        $options = new WebSocketOptions(heartbeatIntervalMs: 0, shutdownDrainTimeoutMs: 0, selectTimeoutUsec: 0);
+        $options = new WebSocketOptions(maxOutgoingBufferSize: 32, heartbeatIntervalMs: 0,
+            closeHandshakeTimeoutMs: 2, shutdownDrainTimeoutMs: 0, selectTimeoutUsec: 0);
+        // A 34-byte Pong exceeds this queue, but the internal error Close fits.
+        $input = $code === CloseCode::PROTOCOL_ERROR
+            ? serverTestClientFrame(Opcode::TEXT, 'bad', masked: false)
+            : serverTestClientFrame(Opcode::PING, str_repeat('p', 32));
         $socket = new ServerScriptedSocket('client', '127.0.0.1:12345', [
             new SocketReadResult(SocketReadStatus::DATA, serverTestHandshake()),
-            new SocketReadResult(SocketReadStatus::DATA, serverTestClientFrame(Opcode::TEXT, 'bad', masked: false)),
+            new SocketReadResult(SocketReadStatus::DATA, $input),
         ]);
         $loop = new SelectEventLoop(new ServerQueueSelector(), $clock, 0);
         $server = new Server(
@@ -1354,12 +1359,13 @@ describe('WebSocket server', function () {
 
         expect($application->accepted)->toBe([false, false])
             ->and($application->errors)->toHaveCount(1)
-            ->and($application->close?->code)->toBe(CloseCode::PROTOCOL_ERROR)
+            ->and($application->errors[0]->phase)->toBe(WebSocketErrorPhase::READ)
+            ->and($application->close?->code)->toBe($code)
             ->and($application->close?->clean)->toBeFalse()
             ->and($reply?->opcode)->toBe(Opcode::CLOSE)
-            ->and(unpack('n', substr($reply->payload, 0, 2))[1])->toBe(CloseCode::PROTOCOL_ERROR)
+            ->and(unpack('n', substr($reply->payload, 0, 2))[1])->toBe($code)
             ->and($wire)->toBe('');
-    });
+    })->with(['invalid frame' => CloseCode::PROTOCOL_ERROR, 'Pong overflow' => CloseCode::INTERNAL_ERROR]);
 
     it('isolates a connection that exhausts the shared incoming buffer budget', function () {
         $clock = new ServerBackpressureClock();
